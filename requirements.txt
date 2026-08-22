@@ -1,6 +1,12 @@
 # SolidworksMCP Dependencies
 # Author: Samsaam Ali Baig
 # Updated: 2026-07-31
+#
+# This file mirrors the base dependencies declared in pyproject.toml and is
+# kept for anyone installing without the package metadata. Prefer:
+#
+#     pip install -e .            # base install
+#     pip install -e ".[vision]"  # plus the deep vectorization backend
 
 # MCP SDK
 mcp>=1.0.0
@@ -23,11 +29,17 @@ scikit-image>=0.22
 shapely>=2.0
 Pillow>=10.2
 
-# Verified deep silhouette vectorization backend.  A CUDA build of PyTorch is
-# required; get_capabilities reports the active GPU and cached model state.
-torch>=2.6,<2.8
-transformers>=4.57,<5
-huggingface-hub>=0.36,<1
+# Verified deep silhouette vectorization backend. Optional: installed with
+# the [vision] extra rather than by default, because the CUDA wheels add
+# several gigabytes to an install that most tools never touch.
+#
+#     pip install -e ".[vision]"
+#
+# A CUDA build of PyTorch is required; get_capabilities reports the active
+# GPU and cached model state.
+# torch>=2.6,<2.8
+# transformers>=4.57,<5
+# huggingface-hub>=0.36,<1
 
 # For COM VARIANT types (ByRef parameters)
 # pythoncom is included with pywin32

@@ -1,0 +1,78 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "solidworks-mcp"
+description = "Model Context Protocol server driving a live SOLIDWORKS session over the Windows COM API"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "Samsaam Ali Baig" }]
+keywords = ["solidworks", "cad", "mcp", "model-context-protocol", "com", "automation"]
+dynamic = ["version"]
+
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Manufacturing",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+]
+
+# The server drives SOLIDWORKS through COM, so pywin32 is not optional on
+# Windows; the marker only keeps the metadata resolvable on other platforms.
+# The raster stack stays in the base install because the sketch, probing and
+# comparison tools use it throughout - only the deep-vectorization backend,
+# which pulls in several gigabytes of CUDA wheels, is an extra.
+dependencies = [
+    "mcp>=1.0.0",
+    "python-dotenv>=1.0.0",
+    "pywin32>=306; sys_platform == 'win32'",
+    "numpy>=1.26",
+    "scipy>=1.12",
+    "opencv-python-headless>=4.10",
+    "scikit-image>=0.22",
+    "shapely>=2.0",
+    "Pillow>=10.2",
+]
+
+[project.optional-dependencies]
+# Deep silhouette vectorization. Requires a CUDA build of PyTorch;
+# get_capabilities reports the active GPU and the cached model state.
+vision = [
+    "torch>=2.6,<2.8",
+    "transformers>=4.57,<5",
+    "huggingface-hub>=0.36,<1",
+]
+dev = [
+    "build>=1.2",
+]
+
+[project.scripts]
+solidworks-mcp = "solidworks_mcp.server:run"
+
+[project.urls]
+Homepage = "https://github.com/aryesil/SolidworksMCP"
+Repository = "https://github.com/aryesil/SolidworksMCP"
+Issues = "https://github.com/aryesil/SolidworksMCP/issues"
+
+[tool.setuptools.dynamic]
+version = { attr = "solidworks_mcp.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["solidworks_mcp*"]
+
+[tool.setuptools.package-data]
+solidworks_mcp = ["config.json"]
+
+[tool.setuptools.exclude-package-data]
+# The line-art checkpoints are Git LFS objects downloaded on demand; shipping
+# them in the wheel would put gigabytes into every install.
+solidworks_mcp = ["models/**"]

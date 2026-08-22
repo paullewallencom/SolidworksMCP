@@ -49,17 +49,29 @@ Set-Location SolidworksMCP
 git lfs pull
 ```
 
-Create an isolated Python environment and install dependencies:
+Create an isolated Python environment and install the package:
 
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+python -m pip install -e .
 ```
 
-For CUDA vectorization, install the PyTorch build appropriate for the machine's
-CUDA driver before or together with `requirements.txt`.
+The base install covers every tool except deep silhouette vectorization, whose
+PyTorch backend lives in the `vision` extra:
+
+```powershell
+python -m pip install -e ".[vision]"
+```
+
+The extra is separate because the CUDA wheels add several gigabytes to an
+install that most tools never touch. Install the PyTorch build appropriate for
+the machine's CUDA driver first if the default wheel does not match it;
+`get_capabilities` reports the backend that is actually active.
+
+`requirements.txt` still lists the base dependencies for anyone installing
+without the package metadata.
 
 ## MCP configuration
 
