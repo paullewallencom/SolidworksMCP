@@ -57,6 +57,10 @@ class TransactionOperations:
         "check_assembly_interference",
         "create_loft", "create_rib", "apply_draft", "simple_hole",
         "hole_wizard",
+        "create_new_drawing", "add_sheet", "activate_sheet", "list_sheets",
+        "insert_drawing_view", "insert_standard_views", "insert_section_view",
+        "insert_detail_view", "list_drawing_views", "set_view_scale",
+        "insert_model_annotations", "insert_bom_table",
     }
 
     @staticmethod

@@ -5317,5 +5317,567 @@ class SolidFeatureTests(unittest.TestCase):
             self.assertIn(tool, names)
             self.assertTrue(_is_effectively_mutating(tool, {}))
 
+
+# ============================================================================
+# Drawing operations
+# ============================================================================
+
+class FakeDrawingView:
+    def __init__(self, name, view_type=1, document_path="C:/parts/Part1.SLDPRT",
+                 configuration="Default"):
+        self.Name = name
+        self.Type = view_type
+        self.Position = (0.1, 0.15)
+        self.ScaleRatio = (1.0, 1.0)
+        self.ScaleDecimal = 1.0
+        self.UseSheetScale = True
+        self.ReferencedConfiguration = configuration
+        self.ReferencedDocument = (FakeReferencedModel(document_path)
+                                   if document_path else None)
+        self.bom_calls = []
+        self.bom_table = FakeBomTable()
+
+    def InsertBomTable4(self, *args):
+        self.bom_calls.append(args)
+        return self.bom_table
+
+
+class FakeReferencedModel:
+    def __init__(self, path):
+        self.path = path
+
+    def GetPathName(self):
+        return self.path
+
+
+class FakeBomTable:
+    RowCount = 4
+    ColumnCount = 5
+
+
+class FakeSheet:
+    def __init__(self, name):
+        self.name = name
+
+    def GetName(self):
+        return self.name
+
+
+class FakeDrawingDoc:
+    def __init__(self, sheets=None, views=None):
+        self.sheets = sheets or ["Sheet1"]
+        self.active_sheet = self.sheets[0]
+        # {sheet name: [FakeDrawingView, ...]}
+        self.views = views if views is not None else {"Sheet1": []}
+        self.SketchManager = RecordingDrawingSketchManager()
+        self.Extension = FakeExtension()
+        self.SelectionManager = FakeSelectionManager()
+        self.calls = []
+        self.fail = set()
+        self.annotations_inserted = 2
+        self.activated_views = []
+        # Views the next creating call should add, as (sheet, view) pairs.
+        self.next_views = []
+
+    # -- document identity ------------------------------------------------
+    def GetType(self):
+        return 3
+
+    def GetTitle(self):
+        return "Draw1.SLDDRW"
+
+    def GetPathName(self):
+        return "C:/parts/Draw1.SLDDRW"
+
+    def ClearSelection2(self, all_items):
+        return True
+
+    def EditRebuild3(self):
+        return True
+
+    # -- sheets -----------------------------------------------------------
+    def GetSheetNames(self):
+        return list(self.sheets)
+
+    def GetCurrentSheet(self):
+        return FakeSheet(self.active_sheet)
+
+    def ActivateSheet(self, name):
+        self.calls.append(("ActivateSheet", name))
+        if "ActivateSheet" in self.fail:
+            return False
+        if name in self.sheets:
+            self.active_sheet = name
+        return True
+
+    def ActivateView(self, name):
+        self.activated_views.append(name)
+        return True
+
+    def GetViews(self):
+        return [[FakeSheet(sheet)] + list(self.views.get(sheet, []))
+                for sheet in self.sheets]
+
+    def NewSheet4(self, *args):
+        self.calls.append(("NewSheet4",) + args)
+        if "NewSheet4" in self.fail:
+            return False
+        name = args[0] or "Sheet%d" % (len(self.sheets) + 1)
+        self.sheets.append(name)
+        self.views.setdefault(name, [])
+        self.active_sheet = name
+        return True
+
+    def SetupSheet5(self, *args):
+        self.calls.append(("SetupSheet5",) + args)
+        return "SetupSheet5" not in self.fail
+
+    # -- views ------------------------------------------------------------
+    def _add_pending_views(self):
+        added = self.next_views or []
+        for view in added:
+            self.views.setdefault(self.active_sheet, []).append(view)
+        self.next_views = []
+        return added
+
+    def CreateDrawViewFromModelView3(self, *args):
+        self.calls.append(("CreateDrawViewFromModelView3",) + args)
+        if "CreateDrawViewFromModelView3" in self.fail:
+            return None
+        if not self.next_views:
+            self.next_views = [FakeDrawingView("Drawing View1")]
+        self._add_pending_views()
+        return True
+
+    def Create3rdAngleViews2(self, model_name):
+        self.calls.append(("Create3rdAngleViews2", model_name))
+        if "Create3rdAngleViews2" in self.fail:
+            return False
+        if not self.next_views:
+            self.next_views = [FakeDrawingView("Standard View%d" % n)
+                               for n in (1, 2, 3)]
+        self._add_pending_views()
+        return True
+
+    def Create1stAngleViews2(self, model_name):
+        self.calls.append(("Create1stAngleViews2", model_name))
+        return self.Create3rdAngleViews2(model_name)
+
+    def CreateSectionViewAt5(self, *args):
+        self.calls.append(("CreateSectionViewAt5",) + args)
+        if "CreateSectionViewAt5" in self.fail:
+            return None
+        if not self.next_views:
+            self.next_views = [FakeDrawingView("Section View A-A")]
+        self._add_pending_views()
+        return True
+
+    def CreateDetailViewAt3(self, *args):
+        self.calls.append(("CreateDetailViewAt3",) + args)
+        if "CreateDetailViewAt3" in self.fail:
+            return None
+        if not self.next_views:
+            self.next_views = [FakeDrawingView("Detail View A")]
+        self._add_pending_views()
+        return True
+
+    def InsertModelAnnotations3(self, *args):
+        self.calls.append(("InsertModelAnnotations3",) + args)
+        if "InsertModelAnnotations3" in self.fail:
+            return None
+        return ["Dim%d" % n for n in range(self.annotations_inserted)]
+
+
+class RecordingDrawingSketchManager:
+    def __init__(self):
+        self.lines = []
+        self.circles = []
+        self.fail = set()
+
+    def CreateLine(self, x1, y1, z1, x2, y2, z2):
+        self.lines.append((x1, y1, z1, x2, y2, z2))
+        if "CreateLine" in self.fail:
+            return None
+        return FakeSegment((x1, y1), (x2, y2))
+
+    def CreateCircleByRadius(self, x, y, z, radius):
+        self.circles.append((x, y, z, radius))
+        if "CreateCircleByRadius" in self.fail:
+            return None
+        return FakeSegment((x, y), (x + radius, y), kind=1)
+
+
+class FakeDrawingAutomation(SolidWorksAutomation):
+    def __init__(self, doc=None):
+        super().__init__()
+        self.doc = doc if doc is not None else FakeDrawingDoc()
+        self._sw_app = FakeSW()
+        self._connected = True
+        self.preloaded = []
+        self.template_doc = None
+
+    def get_active_doc(self):
+        return self.doc, None
+
+    def _preload_drawing_model(self, path):
+        self.preloaded.append(path)
+        return True
+
+    def _create_from_template(self, document_type):
+        if self.template_doc is None:
+            self.template_doc = FakeDrawingDoc()
+        self.doc = self.template_doc
+        return self.doc, {"template": "C:/templates/Drawing.drwdot",
+                          "template_source": "config"}
+
+
+class DrawingTests(unittest.TestCase):
+    def _automation(self, doc=None):
+        return FakeDrawingAutomation(doc)
+
+    # --- guards ----------------------------------------------------------
+    def test_drawing_tools_reject_a_part_document(self):
+        automation = self._automation(FakeSolidDoc())
+        result = automation.list_sheets()
+        self.assertFalse(result["success"])
+        self.assertIn("not a drawing", result["message"])
+
+    # --- document / sheets ----------------------------------------------
+    def test_create_new_drawing_rejects_an_unknown_paper_size(self):
+        automation = self._automation()
+        result = automation.create_new_drawing(paper_size="a7")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown paper_size", result["message"])
+
+    def test_custom_paper_size_requires_width_and_height(self):
+        automation = self._automation()
+        result = automation.create_new_drawing(paper_size="custom")
+        self.assertFalse(result["success"])
+        self.assertIn("width and height", result["message"])
+
+    def test_create_new_drawing_sets_up_the_sheet_in_meters(self):
+        automation = self._automation()
+        result = automation.create_new_drawing(
+            paper_size="custom", width=420, height=297,
+            scale_numerator=1, scale_denominator=2, unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        setup = [c for c in automation.doc.calls if c[0] == "SetupSheet5"][0]
+        self.assertEqual(setup[2], 12)            # swDwgPapersUserDefined
+        self.assertEqual(setup[3], 13)            # no sheet format
+        self.assertAlmostEqual(setup[8], 0.42)
+        self.assertAlmostEqual(setup[9], 0.297)
+        self.assertEqual(result["data"]["paper_size"], "custom")
+        self.assertTrue(result["data"]["sheet_setup_applied"])
+
+    def test_a_sheet_format_switches_the_template_flag(self):
+        automation = self._automation()
+        automation.create_new_drawing(sheet_format="C:/formats/a3.slddrt")
+        setup = [c for c in automation.doc.calls if c[0] == "SetupSheet5"][0]
+        self.assertEqual(setup[3], 12)            # swDwgTemplateCustom
+        self.assertEqual(setup[7], "C:/formats/a3.slddrt")
+
+    def test_list_sheets_reports_the_active_sheet(self):
+        doc = FakeDrawingDoc(sheets=["Sheet1", "Sheet2"],
+                             views={"Sheet1": [], "Sheet2": []})
+        doc.active_sheet = "Sheet2"
+        result = self._automation(doc).list_sheets()
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["sheets"], ["Sheet1", "Sheet2"])
+        self.assertEqual(result["data"]["active"], "Sheet2")
+
+    def test_activate_sheet_rejects_an_unknown_name(self):
+        automation = self._automation()
+        result = automation.activate_sheet("Sheet9")
+        self.assertFalse(result["success"])
+        self.assertIn("not found", result["message"])
+        self.assertEqual(result["data"]["existing_sheets"], ["Sheet1"])
+
+    def test_activate_sheet_is_verified_by_reading_the_active_sheet_back(self):
+        doc = FakeDrawingDoc(sheets=["Sheet1", "Sheet2"],
+                             views={"Sheet1": [], "Sheet2": []})
+        doc.fail.add("ActivateSheet")
+        result = self._automation(doc).activate_sheet("Sheet2")
+        self.assertFalse(result["success"])
+        self.assertIn("could not be activated", result["message"])
+
+    def test_activate_sheet_succeeds_when_the_sheet_changes(self):
+        doc = FakeDrawingDoc(sheets=["Sheet1", "Sheet2"],
+                             views={"Sheet1": [], "Sheet2": []})
+        result = self._automation(doc).activate_sheet("Sheet2")
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(result["data"]["active"], "Sheet2")
+
+    def test_add_sheet_is_verified_against_the_sheet_list(self):
+        automation = self._automation()
+        result = automation.add_sheet("Sheet2", paper_size="a4")
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(result["data"]["sheet"], "Sheet2")
+        self.assertEqual(result["data"]["sheets"], ["Sheet1", "Sheet2"])
+
+    def test_add_sheet_fails_when_no_sheet_appears(self):
+        doc = FakeDrawingDoc()
+        doc.fail.add("NewSheet4")
+        result = self._automation(doc).add_sheet("Sheet2")
+        self.assertFalse(result["success"])
+        self.assertIn("not added", result["message"])
+
+    # --- views -----------------------------------------------------------
+    def test_insert_view_requires_a_model_to_reference(self):
+        automation = self._automation()
+        result = automation.insert_drawing_view()
+        self.assertFalse(result["success"])
+        self.assertIn("No model to reference", result["message"])
+
+    def test_insert_view_rejects_a_missing_model_file(self):
+        automation = self._automation()
+        result = automation.insert_drawing_view(
+            model_path="C:/does/not/exist.SLDPRT")
+        self.assertFalse(result["success"])
+        self.assertIn("Model file not found", result["message"])
+
+    def test_insert_view_reuses_the_model_already_on_the_drawing(self):
+        doc = FakeDrawingDoc(views={"Sheet1": [FakeDrawingView("Drawing View1")]})
+        automation = self._automation(doc)
+        doc.next_views = [FakeDrawingView("Drawing View2")]
+        result = automation.insert_drawing_view("*Top", 200, 100, unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        call = [c for c in doc.calls
+                if c[0] == "CreateDrawViewFromModelView3"][0]
+        self.assertEqual(call[1], "C:/parts/Part1.SLDPRT")
+        self.assertEqual(call[2], "*Top")
+        self.assertAlmostEqual(call[3], 0.2)
+        self.assertAlmostEqual(call[4], 0.1)
+        self.assertEqual(result["data"]["view"]["name"], "Drawing View2")
+
+    def test_insert_view_fails_when_no_view_appears(self):
+        doc = FakeDrawingDoc(views={"Sheet1": [FakeDrawingView("Drawing View1")]})
+        doc.fail.add("CreateDrawViewFromModelView3")
+        result = self._automation(doc).insert_drawing_view("*Top")
+        self.assertFalse(result["success"])
+        self.assertIn("was not created", result["message"])
+
+    def test_insert_view_applies_its_own_scale_and_name(self):
+        doc = FakeDrawingDoc(views={"Sheet1": [FakeDrawingView("Drawing View1")]})
+        automation = self._automation(doc)
+        created = FakeDrawingView("Drawing View2")
+        doc.next_views = [created]
+        result = automation.insert_drawing_view(
+            "*Right", scale_numerator=1, scale_denominator=2, name="TopView")
+
+        self.assertTrue(result["success"], result["message"])
+        self.assertFalse(created.UseSheetScale)
+        self.assertEqual(list(created.ScaleRatio), [1.0, 2.0])
+        self.assertEqual(created.Name, "TopView")
+
+    def test_standard_views_report_every_view_created(self):
+        doc = FakeDrawingDoc(views={"Sheet1": [FakeDrawingView("Drawing View1")]})
+        automation = self._automation(doc)
+        result = automation.insert_standard_views(first_angle=True)
+
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(len(result["data"]["views"]), 3)
+        self.assertTrue(result["data"]["first_angle"])
+        self.assertIn(("Create1stAngleViews2", "C:/parts/Part1.SLDPRT"),
+                      doc.calls)
+
+    def test_views_of_other_sheets_are_not_counted_as_new(self):
+        doc = FakeDrawingDoc(
+            sheets=["Sheet1", "Sheet2"],
+            views={"Sheet1": [FakeDrawingView("Drawing View1")],
+                   "Sheet2": [FakeDrawingView("Drawing View5")]})
+        automation = self._automation(doc)
+        result = automation.list_drawing_views()
+        self.assertEqual([v["name"] for v in result["data"]["views"]],
+                         ["Drawing View1"])
+
+        result = automation.list_drawing_views(current_sheet_only=False)
+        self.assertEqual([v["name"] for v in result["data"]["views"]],
+                         ["Drawing View1", "Drawing View5"])
+
+    def test_set_view_scale_rejects_an_unknown_view(self):
+        automation = self._automation()
+        result = automation.set_view_scale("Drawing View9")
+        self.assertFalse(result["success"])
+        self.assertIn("not found", result["message"])
+
+    def test_set_view_scale_is_verified_by_reading_the_ratio_back(self):
+        view = FakeDrawingView("Drawing View1")
+        automation = self._automation(FakeDrawingDoc(views={"Sheet1": [view]}))
+        result = automation.set_view_scale("Drawing View1", 1, 4)
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(result["data"]["view"]["scale"], [1.0, 4.0])
+        self.assertFalse(view.UseSheetScale)
+
+    # --- section / detail -------------------------------------------------
+    def test_section_view_requires_a_known_parent_view(self):
+        automation = self._automation()
+        result = automation.insert_section_view(
+            "Drawing View9", [0, 0], [10, 0], 100, 100)
+        self.assertFalse(result["success"])
+        self.assertIn("not found", result["message"])
+
+    def test_section_view_draws_and_selects_the_section_line(self):
+        doc = FakeDrawingDoc(views={"Sheet1": [FakeDrawingView("Drawing View1")]})
+        automation = self._automation(doc)
+        result = automation.insert_section_view(
+            "Drawing View1", [10, 20], [90, 20], 200, 150,
+            label="A", unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(doc.activated_views, ["Drawing View1"])
+        line = doc.SketchManager.lines[0]
+        self.assertAlmostEqual(line[0], 0.01)
+        self.assertAlmostEqual(line[1], 0.02)
+        self.assertAlmostEqual(line[3], 0.09)
+        call = [c for c in doc.calls if c[0] == "CreateSectionViewAt5"][0]
+        self.assertAlmostEqual(call[1], 0.2)
+        self.assertEqual(call[4], "A")
+        self.assertEqual(result["data"]["view"]["name"], "Section View A-A")
+
+    def test_section_view_fails_when_the_line_cannot_be_drawn(self):
+        doc = FakeDrawingDoc(views={"Sheet1": [FakeDrawingView("Drawing View1")]})
+        doc.SketchManager.fail.add("CreateLine")
+        result = self._automation(doc).insert_section_view(
+            "Drawing View1", [0, 0], [10, 0], 100, 100)
+        self.assertFalse(result["success"])
+        self.assertIn("section line could not be drawn", result["message"])
+
+    def test_section_view_fails_when_no_view_appears(self):
+        doc = FakeDrawingDoc(views={"Sheet1": [FakeDrawingView("Drawing View1")]})
+        doc.fail.add("CreateSectionViewAt5")
+        result = self._automation(doc).insert_section_view(
+            "Drawing View1", [0, 0], [10, 0], 100, 100)
+        self.assertFalse(result["success"])
+        self.assertIn("Section view was not created", result["message"])
+
+    def test_detail_view_rejects_an_unknown_style(self):
+        doc = FakeDrawingDoc(views={"Sheet1": [FakeDrawingView("Drawing View1")]})
+        result = self._automation(doc).insert_detail_view(
+            "Drawing View1", [10, 10], 5, 100, 100, style="squiggle")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown style", result["message"])
+
+    def test_detail_view_rejects_a_non_positive_radius(self):
+        doc = FakeDrawingDoc(views={"Sheet1": [FakeDrawingView("Drawing View1")]})
+        result = self._automation(doc).insert_detail_view(
+            "Drawing View1", [10, 10], 0, 100, 100)
+        self.assertFalse(result["success"])
+        self.assertIn("radius must be positive", result["message"])
+
+    def test_detail_view_draws_the_detail_circle_in_meters(self):
+        doc = FakeDrawingDoc(views={"Sheet1": [FakeDrawingView("Drawing View1")]})
+        automation = self._automation(doc)
+        result = automation.insert_detail_view(
+            "Drawing View1", [40, 50], 8, 250, 150, label="A",
+            style="jagged_outline", scale_numerator=4, scale_denominator=1,
+            unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        circle = doc.SketchManager.circles[0]
+        self.assertAlmostEqual(circle[0], 0.04)
+        self.assertAlmostEqual(circle[1], 0.05)
+        self.assertAlmostEqual(circle[3], 0.008)
+        call = [c for c in doc.calls if c[0] == "CreateDetailViewAt3"][0]
+        self.assertEqual(call[4], 2)              # jagged_outline
+        self.assertEqual(call[5], 4.0)
+        self.assertEqual(call[7], "A")
+        self.assertEqual(result["data"]["style"], "jagged_outline")
+
+    # --- annotations / BOM ------------------------------------------------
+    def test_annotations_reject_an_unknown_type(self):
+        automation = self._automation()
+        result = automation.insert_model_annotations(types=["everything"])
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown annotation type", result["message"])
+
+    def test_annotation_types_are_combined_into_one_bit_mask(self):
+        automation = self._automation()
+        result = automation.insert_model_annotations(
+            types=["dimensions", "notes", "hole_callouts"])
+
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(result["data"]["flags"], 8 | 64 | 1048576)
+        call = [c for c in automation.doc.calls
+                if c[0] == "InsertModelAnnotations3"][0]
+        self.assertEqual(call[1], 0)              # from the entire model
+        self.assertEqual(call[2], 8 | 64 | 1048576)
+        self.assertTrue(call[3])                  # all views
+
+    def test_annotations_default_to_dimensions_marked_for_drawing(self):
+        automation = self._automation()
+        result = automation.insert_model_annotations()
+        self.assertEqual(result["data"]["flags"], 32768)
+        self.assertEqual(result["data"]["inserted_count"], 2)
+
+    def test_an_empty_annotation_result_is_reported_as_failure(self):
+        doc = FakeDrawingDoc()
+        doc.annotations_inserted = 0
+        result = self._automation(doc).insert_model_annotations()
+        self.assertFalse(result["success"])
+        self.assertIn("No annotation was inserted", result["message"])
+
+    def test_bom_requires_a_view_to_anchor_to(self):
+        automation = self._automation()
+        result = automation.insert_bom_table()
+        self.assertFalse(result["success"])
+        self.assertIn("No drawing view", result["message"])
+
+    def test_bom_rejects_an_unknown_type(self):
+        automation = self._automation()
+        result = automation.insert_bom_table(bom_type="everything")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown bom_type", result["message"])
+
+    def test_bom_defaults_to_the_first_view_and_its_configuration(self):
+        view = FakeDrawingView("Drawing View1", configuration="Assembled")
+        doc = FakeDrawingDoc(views={"Sheet1": [view]})
+        automation = self._automation(doc)
+        result = automation.insert_bom_table(bom_type="indented", x=300,
+                                             y=200, unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        args = view.bom_calls[0]
+        self.assertFalse(args[0])                 # no anchor point
+        self.assertAlmostEqual(args[1], 0.3)
+        self.assertAlmostEqual(args[2], 0.2)
+        self.assertEqual(args[4], 3)              # swBomType_Indented
+        self.assertEqual(args[5], "Assembled")
+        self.assertEqual(result["data"]["row_count"], 4)
+        self.assertEqual(result["data"]["view"], "Drawing View1")
+
+    def test_bom_failure_suggests_passing_a_template(self):
+        view = FakeDrawingView("Drawing View1")
+        view.bom_table = None
+        doc = FakeDrawingDoc(views={"Sheet1": [view]})
+        result = self._automation(doc).insert_bom_table()
+        self.assertFalse(result["success"])
+        self.assertIn("template", result["message"])
+
+    # --- registration -----------------------------------------------------
+    def test_drawing_tools_are_registered(self):
+        names = {tool.name for tool in asyncio.run(list_tools())}
+        for tool in ("create_new_drawing", "add_sheet", "list_sheets",
+                     "activate_sheet", "insert_drawing_view",
+                     "insert_standard_views", "insert_section_view",
+                     "insert_detail_view", "list_drawing_views",
+                     "set_view_scale", "insert_model_annotations",
+                     "insert_bom_table"):
+            self.assertIn(tool, names)
+
+    def test_drawing_tools_that_change_the_document_are_mutating(self):
+        for tool in ("create_new_drawing", "add_sheet", "activate_sheet",
+                     "insert_drawing_view", "insert_standard_views",
+                     "insert_section_view", "insert_detail_view",
+                     "set_view_scale", "insert_model_annotations",
+                     "insert_bom_table"):
+            self.assertTrue(_is_effectively_mutating(tool, {}), tool)
+
+    def test_read_only_drawing_tools_are_not_mutating(self):
+        for tool in ("list_sheets", "list_drawing_views"):
+            self.assertFalse(_is_effectively_mutating(tool, {}), tool)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
