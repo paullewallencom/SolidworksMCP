@@ -470,6 +470,7 @@ MUTATING_TOOLS = {
     "activate_configuration", "set_custom_property", "delete_custom_property",
     "set_material", "set_dimension", "add_equation", "set_equation",
     "delete_equation", "rebuild_document",
+    "insert_component", "set_component_fixed", "add_mate", "delete_mate",
 } | (NEW_TOOL_NAMES - {"analyze_sketch_dof", "get_session_metrics",
                        "get_capabilities", "export_sketch_geometry",
                        "render_sketch_svg", "compare_sketches",
@@ -481,6 +482,7 @@ FIRST_GEOMETRY_TOOLS = {
     "create_parametric_sketch", "image_to_sketch", "create_revolved_body",
     "create_multibody_insert", "create_semantic_primitive",
     "advanced_extrude", "advanced_cut", "revolve_boss", "create_swept_member",
+    "insert_component",
 }
 
 

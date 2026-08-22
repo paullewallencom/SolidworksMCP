@@ -4573,5 +4573,406 @@ class V6Tests(unittest.TestCase):
         mocked.assert_called_once_with(automation.doc, zoom_to_fit=False)
 
 
+# ============================================================================
+# Assembly fakes
+# ============================================================================
+
+class FakeComponent:
+    def __init__(self, name, path="C:/parts/Bracket.SLDPRT",
+                 configuration="Default", fixed=False):
+        self.Name2 = name
+        self.Name = name
+        self._path = path
+        self.ReferencedConfiguration = configuration
+        self._fixed = fixed
+        self.Visible = 1
+        self.selected = False
+
+    def GetPathName(self):
+        return self._path
+
+    def GetSuppression(self):
+        return 2
+
+    def IsFixed(self):
+        return self._fixed
+
+    def Select4(self, append, data, popup=False):
+        self.selected = True
+        return True
+
+
+class FakeMate:
+    def __init__(self, mate_type=0, alignment=2, entity_count=2, value=None):
+        self.Type = mate_type
+        self.Alignment = alignment
+        self.Flipped = False
+        self._entity_count = entity_count
+        self.DisplayDimension = (FakeDisplayDimension(FakeDimension("D1"))
+                                 if value is None else
+                                 FakeDisplayDimension(FakeDimension("D1")))
+        if value is not None:
+            self.DisplayDimension.dimension.SystemValue = value
+        else:
+            self.DisplayDimension = None
+
+    def GetMateEntityCount(self):
+        return self._entity_count
+
+
+class FakeMateFeature:
+    def __init__(self, name, mate):
+        self.Name = name
+        self.mate = mate
+        self.next = None
+
+    def GetSpecificFeature2(self):
+        return self.mate
+
+    def GetNextSubFeature(self):
+        return self.next
+
+    def IsSuppressed(self):
+        return False
+
+
+class FakeMateGroup:
+    def __init__(self, mate_features):
+        self.features = list(mate_features)
+        self._relink()
+
+    def _relink(self):
+        for index, feature in enumerate(self.features):
+            feature.next = (self.features[index + 1]
+                            if index + 1 < len(self.features) else None)
+
+    def GetTypeName2(self):
+        return "MateGroup"
+
+    def GetFirstSubFeature(self):
+        return self.features[0] if self.features else None
+
+    def GetNextFeature(self):
+        return None
+
+
+class FakeAssemblyExtension(FakeExtension):
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+        self.select_calls = []
+
+    def SelectByID2(self, name, sel_type, x, y, z, append, mark, callout,
+                    options):
+        self.select_calls.append((name, sel_type, mark, append))
+        return name not in self.owner.unselectable
+
+    def DeleteSelection2(self, options):
+        self.owner.delete_selected()
+        return True
+
+
+class FakeAssemblyDoc:
+    def __init__(self, components=None, mates=None, title="Assem1.SLDASM"):
+        self.components = list(components or [])
+        self.mate_group = FakeMateGroup(mates or [])
+        self.Extension = FakeAssemblyExtension(self)
+        self.SelectionManager = FakeSelectionManager()
+        self.unselectable = set()
+        self.rebuilds = 0
+        self.title = title
+        self.added_mate_args = None
+        self.add_mate_result = None
+        self.add_component_result = None
+        self.last_selected_mate = None
+        self.doc_type = 2
+
+    # --- document basics -------------------------------------------------
+    def GetType(self):
+        return self.doc_type
+
+    def GetTitle(self):
+        return self.title
+
+    def GetPathName(self):
+        return "C:/asm/" + self.title
+
+    def EditRebuild3(self):
+        self.rebuilds += 1
+        return True
+
+    def ClearSelection2(self, all_items):
+        return True
+
+    def FirstFeature(self):
+        return self.mate_group
+
+    # --- assembly API ----------------------------------------------------
+    def GetComponents(self, top_level_only):
+        return list(self.components)
+
+    def AddComponent5(self, path, config_option, new_config, use_config,
+                      existing_config, x, y, z):
+        if self.add_component_result is not None:
+            component = self.add_component_result
+            if component is not None:
+                self.components.append(component)
+            return component
+        component = FakeComponent("Bracket-1", path)
+        self.components.append(component)
+        return component
+
+    def AddMate5(self, *args):
+        self.added_mate_args = args
+        if self.add_mate_result is not None:
+            return self.add_mate_result
+        feature = FakeMateFeature("Coincident1", FakeMate(args[0], args[1]))
+        self.mate_group.features.append(feature)
+        self.mate_group._relink()
+        return feature.mate
+
+    def FixComponent(self):
+        for component in self.components:
+            if component.selected:
+                component._fixed = True
+
+    def UnfixComponent(self):
+        for component in self.components:
+            if component.selected:
+                component._fixed = False
+
+    def delete_selected(self):
+        name = self.last_selected_mate
+        self.mate_group.features = [f for f in self.mate_group.features
+                                    if f.Name != name]
+        self.mate_group._relink()
+
+
+class FakeAssemblyAutomation(SolidWorksAutomation):
+    def __init__(self, doc=None):
+        super().__init__()
+        self.doc = doc or FakeAssemblyDoc()
+        self._sw_app = FakeSW()
+        self._connected = True
+
+    def get_active_doc(self):
+        return self.doc, None
+
+    def _preload_component_document(self, path, configuration=None):
+        return True
+
+
+class AssemblyTests(unittest.TestCase):
+    def _automation(self, **kwargs):
+        return FakeAssemblyAutomation(FakeAssemblyDoc(**kwargs))
+
+    def test_assembly_tools_require_an_assembly_document(self):
+        automation = self._automation()
+        automation.doc.doc_type = 1
+        result = automation.list_components()
+        self.assertFalse(result["success"])
+        self.assertIn("not an assembly", result["message"])
+
+    def test_insert_component_rejects_a_missing_file(self):
+        automation = self._automation()
+        result = automation.insert_component("C:/does/not/exist.SLDPRT")
+        self.assertFalse(result["success"])
+        self.assertIn("File not found", result["message"])
+
+    def test_insert_component_verifies_the_new_instance(self):
+        automation = self._automation()
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "Bracket.SLDPRT")
+            Path(path).write_bytes(b"part")
+            result = automation.insert_component(path, 10, 0, 0, unit="mm")
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["component"]["name"], "Bracket-1")
+        self.assertEqual(result["data"]["component_count"], 1)
+        self.assertEqual(automation.doc.rebuilds, 1)
+
+    def test_insert_component_fails_when_no_instance_appears(self):
+        automation = self._automation()
+        automation.doc.add_component_result = None
+
+        def add_nothing(*args, **kwargs):
+            return None
+
+        automation.doc.AddComponent5 = add_nothing
+        automation.doc.AddComponent4 = add_nothing
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "Bracket.SLDPRT")
+            Path(path).write_bytes(b"part")
+            result = automation.insert_component(path)
+
+        self.assertFalse(result["success"])
+        self.assertIn("was not inserted", result["message"])
+
+    def test_list_components_reports_state(self):
+        automation = self._automation(
+            components=[FakeComponent("Bracket-1", fixed=True)])
+        result = automation.list_components()
+        self.assertTrue(result["success"])
+        component = result["data"]["components"][0]
+        self.assertEqual(component["name"], "Bracket-1")
+        self.assertTrue(component["fixed"])
+        self.assertFalse(component["suppressed"])
+
+    def test_set_component_fixed_reads_the_state_back(self):
+        automation = self._automation(
+            components=[FakeComponent("Bracket-1", fixed=False)])
+        result = automation.set_component_fixed("Bracket-1", True)
+        self.assertTrue(result["success"])
+        self.assertTrue(result["data"]["fixed"])
+
+    def test_set_component_fixed_reports_an_unknown_component(self):
+        automation = self._automation()
+        result = automation.set_component_fixed("Missing-1", True)
+        self.assertFalse(result["success"])
+        self.assertIn("not found", result["message"])
+
+    def test_mate_entity_names_are_built_from_the_component_instance(self):
+        automation = self._automation(
+            components=[FakeComponent("Bracket-1")])
+        ok, described = automation._resolve_mate_entity(
+            automation.doc, {"component": "Bracket-1", "plane": "Front Plane"},
+            mark=1, append=False)
+        self.assertTrue(ok)
+        self.assertEqual(described["name"], "Front Plane@Bracket-1@Assem1")
+        self.assertEqual(described["selected_as"], "PLANE")
+
+    def test_mate_entity_reports_an_unknown_component(self):
+        automation = self._automation()
+        ok, described = automation._resolve_mate_entity(
+            automation.doc, {"component": "Ghost-1", "plane": "Front Plane"},
+            mark=1, append=False)
+        self.assertFalse(ok)
+        self.assertIn("not found", described["error"])
+
+    def test_add_mate_rejects_an_unknown_mate_type(self):
+        automation = self._automation()
+        result = automation.add_mate("A", "B", "glue")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown mate_type", result["message"])
+
+    def test_distance_mate_requires_a_distance(self):
+        automation = self._automation()
+        result = automation.add_mate("A", "B", "distance")
+        self.assertFalse(result["success"])
+        self.assertIn("requires 'distance'", result["message"])
+
+    def test_add_mate_creates_and_verifies_a_mate(self):
+        automation = self._automation(
+            components=[FakeComponent("Bracket-1"),
+                        FakeComponent("Plate-1")])
+        result = automation.add_mate(
+            {"component": "Bracket-1", "plane": "Front Plane"},
+            {"component": "Plate-1", "plane": "Front Plane"},
+            "coincident", alignment="aligned")
+
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(result["data"]["mate"]["type"], "coincident")
+        self.assertEqual(result["data"]["mate"]["entity_count"], 2)
+        self.assertEqual(automation.doc.added_mate_args[0], 0)
+        self.assertEqual(automation.doc.added_mate_args[1], 0)
+
+    def test_add_mate_converts_the_distance_to_meters(self):
+        automation = self._automation(
+            components=[FakeComponent("Bracket-1"),
+                        FakeComponent("Plate-1")])
+        automation.add_mate(
+            {"component": "Bracket-1", "plane": "Front Plane"},
+            {"component": "Plate-1", "plane": "Front Plane"},
+            "distance", distance=25, unit="mm")
+        self.assertAlmostEqual(automation.doc.added_mate_args[3], 0.025)
+
+    def test_add_mate_fails_when_the_first_reference_cannot_be_selected(self):
+        automation = self._automation(
+            components=[FakeComponent("Bracket-1")])
+        automation.doc.unselectable.add("Front Plane@Bracket-1@Assem1")
+        result = automation.add_mate(
+            {"component": "Bracket-1", "plane": "Front Plane"},
+            {"assembly_plane": "Top Plane"}, "coincident")
+        self.assertFalse(result["success"])
+        self.assertIn("First mate reference failed", result["message"])
+
+    def test_add_mate_fails_when_no_mate_appears(self):
+        automation = self._automation(
+            components=[FakeComponent("Bracket-1")])
+        automation.doc.AddMate5 = lambda *args: None
+        automation.doc.AddMate3 = lambda *args: None
+        result = automation.add_mate(
+            {"component": "Bracket-1", "plane": "Front Plane"},
+            {"assembly_plane": "Top Plane"}, "coincident")
+        self.assertFalse(result["success"])
+        self.assertIn("Mate was not created", result["message"])
+
+    def test_add_mate_flags_a_mate_that_reports_an_error_status(self):
+        automation = self._automation(
+            components=[FakeComponent("Bracket-1")])
+
+        def failing_add_mate(*args):
+            feature = FakeMateFeature("Coincident1", FakeMate(0, 2))
+            automation.doc.mate_group.features.append(feature)
+            automation.doc.mate_group._relink()
+            return (feature.mate, 4)
+
+        with patch.object(automation, "_invoke_add_mate",
+                          side_effect=lambda *a, **k: (
+                              failing_add_mate()[0], 4, "test")):
+            result = automation.add_mate(
+                {"component": "Bracket-1", "plane": "Front Plane"},
+                {"assembly_plane": "Top Plane"}, "coincident")
+
+        self.assertFalse(result["success"])
+        self.assertIn("in error", result["message"])
+        self.assertEqual(result["data"]["error_status"], 4)
+
+    def test_list_mates_names_the_mate_type(self):
+        automation = self._automation(
+            mates=[FakeMateFeature("Concentric1", FakeMate(1, 0))])
+        result = automation.list_mates()
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["mates"][0]["type"], "concentric")
+        self.assertEqual(result["data"]["mates"][0]["alignment"], "aligned")
+
+    def test_delete_mate_reports_an_unknown_mate(self):
+        automation = self._automation()
+        result = automation.delete_mate("Coincident9")
+        self.assertFalse(result["success"])
+        self.assertIn("not found", result["message"])
+
+    def test_delete_mate_verifies_removal(self):
+        automation = self._automation(
+            mates=[FakeMateFeature("Coincident1", FakeMate(0, 2))])
+        automation.doc.last_selected_mate = "Coincident1"
+        result = automation.delete_mate("Coincident1")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["mate_count"], 0)
+
+    def test_delete_mate_fails_when_the_mate_survives(self):
+        automation = self._automation(
+            mates=[FakeMateFeature("Coincident1", FakeMate(0, 2))])
+        automation.doc.last_selected_mate = None
+        result = automation.delete_mate("Coincident1")
+        self.assertFalse(result["success"])
+        self.assertIn("still exists", result["message"])
+
+    def test_interference_check_skips_a_single_component_assembly(self):
+        automation = self._automation(
+            components=[FakeComponent("Bracket-1")])
+        result = automation.check_assembly_interference()
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["interference_count"], 0)
+
+    def test_assembly_tools_are_registered_and_marked_mutating(self):
+        names = {tool.name for tool in asyncio.run(list_tools())}
+        for tool in ("insert_component", "list_components", "add_mate",
+                     "list_mates", "delete_mate", "set_component_fixed",
+                     "check_assembly_interference"):
+            self.assertIn(tool, names)
+        self.assertTrue(_is_effectively_mutating("add_mate", {}))
+        self.assertFalse(_is_effectively_mutating("list_mates", {}))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
