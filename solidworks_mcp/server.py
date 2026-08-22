@@ -1611,6 +1611,70 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             result = sw_automation.list_exploded_views(
                 arguments.get("configuration"))
 
+        # -------------------- Sheet metal --------------------
+        elif name == "create_base_flange":
+            result = sw_automation.create_base_flange(
+                arguments.get("thickness"),
+                arguments.get("bend_radius", 1.0),
+                arguments.get("depth", 0.0),
+                arguments.get("sketch"),
+                arguments.get("direction", "side1"),
+                arguments.get("reverse_direction", False),
+                arguments.get("relief_type", "rectangular"),
+                arguments.get("relief_ratio", 0.5),
+                arguments.get("merge", True),
+                arguments.get("feature_name"),
+                arguments.get("auto_verify", True),
+                arguments.get("unit"))
+
+        elif name == "convert_to_sheet_metal":
+            result = sw_automation.convert_to_sheet_metal(
+                arguments.get("thickness"),
+                arguments.get("fixed_face"),
+                arguments.get("bend_radius", 1.0),
+                arguments.get("gap", 0.5),
+                arguments.get("bend_edges"),
+                arguments.get("relief_type", "rectangular"),
+                arguments.get("relief_ratio", 0.5),
+                arguments.get("overlap", "open_butt"),
+                arguments.get("overlap_ratio", 0.5),
+                arguments.get("reverse_thickness", False),
+                arguments.get("keep_body", False),
+                arguments.get("feature_name"),
+                arguments.get("auto_verify", True),
+                arguments.get("unit"))
+
+        elif name == "create_edge_flange":
+            result = sw_automation.create_edge_flange(
+                arguments.get("edges"),
+                arguments.get("length", 10.0),
+                arguments.get("angle", 90.0),
+                arguments.get("position", "material_inside"),
+                arguments.get("bend_radius"),
+                arguments.get("length_from", "outer_virtual_sharp"),
+                arguments.get("flip", False),
+                arguments.get("offset", 0.0),
+                arguments.get("trim_side_bends", True),
+                arguments.get("relief_type", "rectangular"),
+                arguments.get("relief_ratio", 0.5),
+                arguments.get("feature_name"),
+                arguments.get("auto_verify", True),
+                arguments.get("unit"))
+
+        elif name == "set_flat_pattern":
+            result = sw_automation.set_flat_pattern(
+                arguments.get("flatten", True))
+
+        elif name == "export_flat_pattern":
+            result = sw_automation.export_flat_pattern(
+                arguments.get("filepath"),
+                arguments.get("remove_bends", False),
+                arguments.get("overwrite", True))
+
+        elif name == "get_sheet_metal_info":
+            result = sw_automation.get_sheet_metal_info(
+                arguments.get("unit"))
+
         # -------------------- Ray probing --------------------
         elif name == "probe_ray":
             result = sw_automation.probe_ray(

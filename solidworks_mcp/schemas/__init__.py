@@ -22,6 +22,7 @@ from .metadata import TOOLS as METADATA_TOOLS
 from .solid_features import TOOLS as SOLID_FEATURES_TOOLS
 from .assembly import TOOLS as ASSEMBLY_TOOLS
 from .drawings import TOOLS as DRAWINGS_TOOLS
+from .sheet_metal import TOOLS as SHEET_METAL_TOOLS
 from .probing import TOOLS as PROBING_TOOLS
 from .view import TOOLS as VIEW_TOOLS
 from .session import TOOLS as SESSION_TOOLS
@@ -36,6 +37,7 @@ TOOL_SCHEMAS: list[Tool] = (
     SOLID_FEATURES_TOOLS +
     ASSEMBLY_TOOLS +
     DRAWINGS_TOOLS +
+    SHEET_METAL_TOOLS +
     PROBING_TOOLS +
     VIEW_TOOLS +
     SESSION_TOOLS
@@ -51,6 +53,7 @@ __all__ = ["TOOL_SCHEMAS"] + [
     "SOLID_FEATURES_TOOLS",
     "ASSEMBLY_TOOLS",
     "DRAWINGS_TOOLS",
+    "SHEET_METAL_TOOLS",
     "PROBING_TOOLS",
     "VIEW_TOOLS",
     "SESSION_TOOLS",

@@ -155,6 +155,17 @@ def array_r8(values):
                    [float(v) for v in values])
 
 
+def array_dispatch(values):
+    """
+    Create a COM SAFEARRAY of dispatch pointers.
+
+    Sheet metal takes its edge and sketch collections as arrays of COM
+    objects rather than as a selection, and a plain Python list is marshaled
+    as VT_VARIANT, which those methods reject.
+    """
+    return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH, list(values))
+
+
 def select_by_id2(doc, name, sel_type, x=0.0, y=0.0, z=0.0,
                   append=False, mark=0) -> bool:
     """

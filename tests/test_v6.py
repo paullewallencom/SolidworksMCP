@@ -6622,3 +6622,489 @@ class AssemblyEditTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+# ============================================================================
+# Sheet metal
+# ============================================================================
+
+class FakeFace:
+    def __init__(self, box):
+        self.box = box
+
+    def GetBox(self):
+        return self.box
+
+
+class FakeSheetMetalDefinition:
+    def __init__(self, thickness=0.002, bend_radius=0.001, k_factor=0.5,
+                 relief_ratio=0.5, relief_type=1):
+        self.Thickness = thickness
+        self.BendRadius = bend_radius
+        self.KFactor = k_factor
+        self.ReliefRatio = relief_ratio
+        self.AutoReliefType = relief_type
+
+
+class FakeSheetMetalFeature:
+    def __init__(self, name, type_name, faces=None, suppressed=False,
+                 definition=None):
+        self.Name = name
+        self.type_name = type_name
+        self.faces = list(faces or [])
+        self.suppressed = suppressed
+        self.definition = definition
+        self.suppression_calls = []
+        self.refuse_suppression = False
+
+    def GetTypeName2(self):
+        return self.type_name
+
+    def GetFaces(self):
+        return list(self.faces)
+
+    def GetDefinition(self):
+        return self.definition
+
+    def IsSuppressed(self):
+        return self.suppressed
+
+    def SetSuppression2(self, state, config_option, config_names):
+        self.suppression_calls.append((state, config_option))
+        if self.refuse_suppression:
+            return False
+        self.suppressed = state == 0
+        return True
+
+
+class FakeSheetMetalFolder:
+    def __init__(self, features):
+        self.features = list(features)
+
+    def GetSheetMetalCount(self):
+        return len(self.features)
+
+    def GetSheetMetals(self):
+        return list(self.features)
+
+
+class RecordingSheetMetalManager(RecordingFeatureManager):
+    """Feature manager that records the sheet metal calls."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.folder = None
+
+    def GetSheetMetalFolder(self):
+        return self.folder
+
+    def InsertSheetMetalBaseFlange2(self, *args):
+        return self._record("InsertSheetMetalBaseFlange2", args)
+
+    def InsertConvertToSheetMetal2(self, *args):
+        return self._record("InsertConvertToSheetMetal2", args)
+
+    def InsertSheetMetalEdgeFlange2(self, *args):
+        return self._record("InsertSheetMetalEdgeFlange2", args)
+
+
+class FakeSheetMetalBody(FakeBody):
+    def __init__(self, name="Body1", face_count=6, sheet_metal=True):
+        super().__init__(name, face_count)
+        self.sheet_metal = sheet_metal
+
+    def IsSheetMetal(self):
+        return self.sheet_metal
+
+
+class FakeSheetMetalSelectionManager(FakeSelectionManager):
+    """Selection manager that can hand back the objects that were picked."""
+
+    def __init__(self):
+        self.objects = []
+
+    def GetSelectedObjectCount2(self, mark):
+        return len(self.objects)
+
+    def GetSelectedObject6(self, index, mark):
+        return self.objects[index - 1]
+
+
+class FakeDimensionParameter:
+    def __init__(self, value=0.0):
+        self.SystemValue = value
+
+
+class FakeSheetMetalDoc(FakeSolidDoc):
+    def __init__(self, sheet_metal=True, flat_pattern=True, face_count=6):
+        super().__init__(face_count)
+        self.FeatureManager = RecordingSheetMetalManager(self)
+        self.SelectionManager = FakeSheetMetalSelectionManager()
+        self.bodies = [FakeSheetMetalBody("Body1", face_count, sheet_metal)]
+        self.features = []
+        self.parameters = {}
+        self.exported = []
+        self.export_writes = True
+        self.fail = set()
+
+        if sheet_metal:
+            definition = FakeSheetMetalDefinition()
+            sm = FakeSheetMetalFeature("Sheet-Metal1", "SheetMetal",
+                                       definition=definition)
+            self.features.append(sm)
+            self.FeatureManager.folder = FakeSheetMetalFolder([sm])
+        if flat_pattern:
+            self.features.append(FakeSheetMetalFeature(
+                "Flat-Pattern1", "FlatPattern", suppressed=True,
+                faces=[FakeFace((0.0, 0.0, 0.0, 0.2, 0.1, 0.002))]))
+
+    @property
+    def flat_pattern(self):
+        for feature in self.features:
+            if feature.type_name == "FlatPattern":
+                return feature
+        return None
+
+    def Parameter(self, name):
+        return self.parameters.get(name)
+
+    def ExportFlatPatternView(self, path, options):
+        self.exported.append((path, options))
+        if "export" in self.fail:
+            return False
+        if self.export_writes:
+            Path(path).write_text("0\nSECTION\n")
+        return True
+
+
+class FakeSheetMetalAutomation(FakeSolidAutomation):
+    def __init__(self, doc=None):
+        super().__init__(doc if doc is not None else FakeSheetMetalDoc())
+
+    def _walk_features(self, doc, include_sub=True):
+        return list(doc.features)
+
+
+class SheetMetalTests(unittest.TestCase):
+    def _automation(self, **kwargs):
+        return FakeSheetMetalAutomation(FakeSheetMetalDoc(**kwargs))
+
+    # --- guards ----------------------------------------------------------
+    def test_sheet_metal_tools_reject_a_non_part_document(self):
+        automation = self._automation()
+        automation.doc.GetType = lambda: 2
+        result = automation.create_base_flange(2.0)
+        self.assertFalse(result["success"])
+        self.assertIn("Part document", result["message"])
+
+    def test_edge_flange_rejects_a_plain_solid(self):
+        automation = self._automation(sheet_metal=False, flat_pattern=False)
+        result = automation.create_edge_flange(["Edge1"])
+        self.assertFalse(result["success"])
+        self.assertIn("not a sheet metal part", result["message"])
+
+    # --- base flange -----------------------------------------------------
+    def test_base_flange_rejects_a_non_positive_thickness(self):
+        result = self._automation().create_base_flange(0)
+        self.assertFalse(result["success"])
+        self.assertIn("thickness must be greater than 0", result["message"])
+
+    def test_base_flange_rejects_an_unknown_direction(self):
+        result = self._automation().create_base_flange(2.0,
+                                                       direction="outward")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown direction", result["message"])
+
+    def test_base_flange_rejects_an_unknown_relief_type(self):
+        result = self._automation().create_base_flange(2.0,
+                                                       relief_type="round")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown relief_type", result["message"])
+
+    def test_base_flange_converts_its_lengths_to_meters(self):
+        automation = self._automation()
+        result = automation.create_base_flange(
+            2.0, bend_radius=1.5, depth=40.0, unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        args = automation.doc.FeatureManager.calls[
+            "InsertSheetMetalBaseFlange2"]
+        self.assertAlmostEqual(args[0], 0.002)      # Thickness
+        self.assertEqual(args[1], 0)                # swThickenDirection_Side1
+        self.assertAlmostEqual(args[2], 0.0015)     # Radius
+        self.assertAlmostEqual(args[3], 0.04)       # ExtrudeDist1
+        self.assertEqual(args[11], 1)               # ReliefRectangular
+
+    def test_base_flange_passes_the_relief_and_thicken_enums(self):
+        automation = self._automation()
+        automation.create_base_flange(2.0, direction="both",
+                                      relief_type="obround")
+        args = automation.doc.FeatureManager.calls[
+            "InsertSheetMetalBaseFlange2"]
+        self.assertEqual(args[1], 2)                # swThickenDirection_Both
+        self.assertEqual(args[11], 3)               # swSheetMetalReliefObround
+        self.assertFalse(args[10])                  # UseDefaultRelief is off
+
+    def test_base_flange_reports_a_missing_profile_sketch(self):
+        automation = self._automation()
+        automation.last_sketch = None
+        result = automation.create_base_flange(2.0)
+        self.assertFalse(result["success"])
+        self.assertIn("No profile sketch", result["message"])
+
+    def test_base_flange_reports_an_unselectable_sketch(self):
+        automation = self._automation()
+        automation.doc.unselectable.add("Sketch1")
+        result = automation.create_base_flange(2.0)
+        self.assertFalse(result["success"])
+        self.assertIn("Could not select the profile sketch",
+                      result["message"])
+
+    def test_base_flange_deletes_a_dead_feature(self):
+        automation = self._automation()
+        automation.doc.FeatureManager.returns[
+            "InsertSheetMetalBaseFlange2"] = FakeSolidFeature("Base-Flange1",
+                                                              faces=0)
+        result = automation.create_base_flange(2.0)
+        self.assertFalse(result["success"])
+        self.assertIn("DEAD feature", result["message"])
+        self.assertEqual(automation.deleted_features, ["Base-Flange1"])
+
+    # --- convert ---------------------------------------------------------
+    def test_convert_requires_a_fixed_face(self):
+        result = self._automation().convert_to_sheet_metal(2.0)
+        self.assertFalse(result["success"])
+        self.assertIn("fixed_face is required", result["message"])
+
+    def test_convert_rejects_an_unknown_overlap(self):
+        result = self._automation().convert_to_sheet_metal(
+            2.0, fixed_face="Face1", overlap="butt")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown overlap", result["message"])
+
+    def test_convert_lets_solidworks_find_the_bends_by_default(self):
+        automation = self._automation()
+        result = automation.convert_to_sheet_metal(
+            2.0, fixed_face="Face1", bend_radius=1.0, gap=0.25, unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        args = automation.doc.FeatureManager.calls[
+            "InsertConvertToSheetMetal2"]
+        self.assertAlmostEqual(args[0], 0.002)
+        self.assertTrue(args[2])                    # FindBends
+        self.assertAlmostEqual(args[4], 0.00025)    # Gap
+        self.assertTrue(result["data"]["found_bends_automatically"])
+
+    def test_convert_uses_the_given_bend_edges_instead_of_finding_them(self):
+        automation = self._automation()
+        result = automation.convert_to_sheet_metal(
+            2.0, fixed_face="Face1", bend_edges=["Edge1", "Edge2"])
+
+        self.assertTrue(result["success"], result["message"])
+        args = automation.doc.FeatureManager.calls[
+            "InsertConvertToSheetMetal2"]
+        self.assertFalse(args[2])                   # FindBends is off
+        marks = {s["name"]: s["mark"]
+                 for s in automation.doc.Extension.selections}
+        self.assertEqual(marks["Face1"], 1)
+        self.assertEqual(marks["Edge1"], 2)
+
+    def test_convert_reports_an_unselectable_fixed_face(self):
+        automation = self._automation()
+        automation.doc.unselectable.add("Face9")
+        result = automation.convert_to_sheet_metal(2.0, fixed_face="Face9")
+        self.assertFalse(result["success"])
+        self.assertIn("Could not select the fixed face", result["message"])
+
+    # --- edge flange -----------------------------------------------------
+    def test_edge_flange_requires_edges(self):
+        result = self._automation().create_edge_flange([])
+        self.assertFalse(result["success"])
+        self.assertIn("edges is required", result["message"])
+
+    def test_edge_flange_rejects_an_unknown_position(self):
+        result = self._automation().create_edge_flange(["Edge1"],
+                                                       position="on_top")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown position", result["message"])
+
+    def test_edge_flange_rejects_an_unknown_length_reference(self):
+        result = self._automation().create_edge_flange(
+            ["Edge1"], length_from="centre")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown length_from", result["message"])
+
+    def test_edge_flange_passes_the_angle_in_radians_and_the_position(self):
+        automation = self._automation()
+        automation.doc.SelectionManager.objects = ["edge"]
+        result = automation.create_edge_flange(
+            ["Edge1"], angle=45.0, position="bend_outside",
+            length_from="bend_tangent_arc")
+
+        self.assertTrue(result["success"], result["message"])
+        args = automation.doc.FeatureManager.calls[
+            "InsertSheetMetalEdgeFlange2"]
+        self.assertAlmostEqual(args[3], math.radians(45.0))
+        self.assertEqual(args[5], 3)                # BendOutside
+        self.assertEqual(args[11], 3)               # BendTangentArc
+
+    def test_edge_flange_builds_the_option_bit_mask(self):
+        automation = self._automation()
+        automation.doc.SelectionManager.objects = ["edge"]
+        automation.create_edge_flange(["Edge1"], flip=True,
+                                      trim_side_bends=False)
+        options = automation.doc.FeatureManager.calls[
+            "InsertSheetMetalEdgeFlange2"][2]
+        self.assertTrue(options & 1)                # UseDefaultRadius
+        self.assertTrue(options & 2)                # FlipDir
+        self.assertTrue(options & 64)               # UseReliefRatio
+        self.assertFalse(options & 32)              # TrimSideBend is off
+
+    def test_edge_flange_drops_the_default_radius_bit_when_one_is_given(self):
+        automation = self._automation()
+        automation.doc.SelectionManager.objects = ["edge"]
+        automation.create_edge_flange(["Edge1"], bend_radius=2.0, unit="mm")
+        args = automation.doc.FeatureManager.calls[
+            "InsertSheetMetalEdgeFlange2"]
+        self.assertFalse(args[2] & 1)
+        self.assertAlmostEqual(args[4], 0.002)
+
+    def test_edge_flange_reports_a_selection_that_missed_the_edges(self):
+        automation = self._automation()
+        automation.doc.SelectionManager.objects = []
+        result = automation.create_edge_flange(["Edge1"])
+        self.assertFalse(result["success"])
+        self.assertIn("Selected 0 object(s)", result["message"])
+
+    def test_edge_flange_drives_the_length_dimension(self):
+        automation = self._automation()
+        automation.doc.SelectionManager.objects = ["edge"]
+        automation.doc.parameters["D1@Edge-Flange1"] = FakeDimensionParameter()
+        result = automation.create_edge_flange(
+            ["Edge1"], length=25.0, feature_name="Edge-Flange1", unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        self.assertTrue(result["data"]["length_applied"])
+        self.assertAlmostEqual(
+            automation.doc.parameters["D1@Edge-Flange1"].SystemValue, 0.025)
+
+    def test_edge_flange_warns_when_the_length_could_not_be_set(self):
+        automation = self._automation()
+        automation.doc.SelectionManager.objects = ["edge"]
+        result = automation.create_edge_flange(["Edge1"], length=25.0)
+        self.assertTrue(result["success"], result["message"])
+        self.assertFalse(result["data"]["length_applied"])
+        self.assertIn("kept the default", result["message"])
+
+    # --- flat pattern ----------------------------------------------------
+    def test_flatten_requires_a_flat_pattern_feature(self):
+        automation = self._automation(flat_pattern=False)
+        result = automation.set_flat_pattern(True)
+        self.assertFalse(result["success"])
+        self.assertIn("no flat pattern feature", result["message"])
+
+    def test_flatten_unsuppresses_the_flat_pattern(self):
+        automation = self._automation()
+        result = automation.set_flat_pattern(True)
+
+        self.assertTrue(result["success"], result["message"])
+        self.assertTrue(result["data"]["flattened"])
+        self.assertFalse(result["data"]["was_flattened"])
+        self.assertEqual(automation.doc.flat_pattern.suppression_calls,
+                         [(1, 1)])   # swUnSuppressFeature, swThisConfiguration
+
+    def test_folding_suppresses_the_flat_pattern(self):
+        automation = self._automation()
+        automation.doc.flat_pattern.suppressed = False
+        result = automation.set_flat_pattern(False)
+
+        self.assertTrue(result["success"], result["message"])
+        self.assertFalse(result["data"]["flattened"])
+        self.assertEqual(automation.doc.flat_pattern.suppression_calls,
+                         [(0, 1)])   # swSuppressFeature
+
+    def test_flatten_reports_a_part_that_stayed_folded(self):
+        automation = self._automation()
+        automation.doc.flat_pattern.refuse_suppression = True
+        result = automation.set_flat_pattern(True)
+        self.assertFalse(result["success"])
+        self.assertIn("still folded", result["message"])
+
+    # --- export ----------------------------------------------------------
+    def test_export_rejects_an_unsupported_extension(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._automation().export_flat_pattern(
+                os.path.join(directory, "flat.step"))
+        self.assertFalse(result["success"])
+        self.assertIn("Unsupported extension", result["message"])
+
+    def test_export_rejects_a_missing_directory(self):
+        result = self._automation().export_flat_pattern(
+            "C:/no/such/directory/flat.dxf")
+        self.assertFalse(result["success"])
+        self.assertIn("Output directory does not exist", result["message"])
+
+    def test_export_writes_the_flat_pattern_and_reports_its_size(self):
+        automation = self._automation()
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "flat.dxf")
+            result = automation.export_flat_pattern(path, remove_bends=True)
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertGreater(result["data"]["size_bytes"], 0)
+            self.assertFalse(result["data"]["replaced_existing"])
+        self.assertEqual(automation.doc.exported[0][1], 1)  # RemoveBends
+
+    def test_export_fails_when_no_file_appears(self):
+        automation = self._automation()
+        automation.doc.export_writes = False
+        with tempfile.TemporaryDirectory() as directory:
+            result = automation.export_flat_pattern(
+                os.path.join(directory, "flat.dxf"))
+        self.assertFalse(result["success"])
+        self.assertIn("No file was written", result["message"])
+
+    def test_export_refuses_to_replace_a_file_when_told_not_to(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "flat.dxf")
+            Path(path).write_text("old")
+            result = self._automation().export_flat_pattern(path,
+                                                            overwrite=False)
+        self.assertFalse(result["success"])
+        self.assertIn("overwrite is False", result["message"])
+
+    # --- info ------------------------------------------------------------
+    def test_info_reports_a_plain_solid_as_not_sheet_metal(self):
+        automation = self._automation(sheet_metal=False, flat_pattern=False)
+        result = automation.get_sheet_metal_info()
+        self.assertTrue(result["success"], result["message"])
+        self.assertFalse(result["data"]["is_sheet_metal"])
+
+    def test_info_reports_the_parameters_in_user_units(self):
+        automation = self._automation()
+        result = automation.get_sheet_metal_info(unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        body = result["data"]["bodies"][0]
+        self.assertAlmostEqual(body["thickness"], 2.0)
+        self.assertAlmostEqual(body["bend_radius"], 1.0)
+        self.assertEqual(body["relief_type"], "rectangular")
+        self.assertFalse(result["data"]["flattened"])
+
+    def test_info_reports_the_flat_pattern_extents(self):
+        automation = self._automation()
+        result = automation.get_sheet_metal_info(unit="mm")
+        extents = result["data"]["flat_pattern_extents"]
+        self.assertAlmostEqual(extents["width"], 200.0)
+        self.assertAlmostEqual(extents["height"], 100.0)
+
+    def test_sheet_metal_tools_are_registered_and_gated(self):
+        names = {tool.name for tool in asyncio.run(list_tools())}
+        for tool in ("create_base_flange", "convert_to_sheet_metal",
+                     "create_edge_flange", "set_flat_pattern",
+                     "export_flat_pattern"):
+            self.assertIn(tool, names)
+            self.assertTrue(_is_effectively_mutating(tool, {}), tool)
+        self.assertIn("get_sheet_metal_info", names)
+        self.assertFalse(_is_effectively_mutating("get_sheet_metal_info", {}))
+
