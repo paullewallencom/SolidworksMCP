@@ -1,0 +1,82 @@
+"""
+SolidWorks MCP tool schemas: session
+------------------------------------
+Session-level tools: freeze bar, scripting, capabilities and jobs.
+
+Split out of server.py, which had grown past 3800 lines with roughly half of
+that a single list literal. The schemas are data, not behaviour: keeping them
+beside the dispatch code made both harder to find.
+"""
+
+from mcp.types import Tool
+
+TOOLS = [
+    # ---- Freeze bar ----
+    Tool(
+        name="fix_freeze_bar",
+        description="Disable the Freeze Bar and move it to the top of the "
+                    "tree. Freeze Bar silently freezes new API features "
+                    "(0 faces, no error). Runs automatically on connect and "
+                    "before feature ops; call manually if features come out dead.",
+        inputSchema={"type": "object", "properties": {}, "required": []}
+    ),
+
+    # ---- Utility ----
+    Tool(
+        name="set_units",
+        description="Set default unit for dimensions.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "unit": {"type": "string", "enum": ["mm", "inch", "m", "cm"]}
+            },
+            "required": ["unit"]
+        }
+    ),
+    Tool(
+        name="execute_python",
+        description="Execute custom Python synchronously. Context: 'sw' (app), "
+                    "'doc' (active doc), 'automation', and helpers "
+                    "com_get/typed/select_by_id2/select_by_ray/get_modeler/"
+                    "detect_modal_dialog. The SW API is in METERS - convert "
+                    "user units yourself (mm*0.001 or automation._units."
+                    "to_meters). Use print() for output. For scripts > ~30s "
+                    "use execute_python_async.",
+        inputSchema={
+            "type": "object",
+            "properties": {"code": {"type": "string"}},
+            "required": ["code"]
+        }
+    ),
+    Tool(
+        name="execute_python_async",
+        description="Submit Python for BACKGROUND execution (own COM "
+                    "apartment + own SW connection). Returns a job_id; poll "
+                    "with get_job_result. For long scripts that would exceed "
+                    "the MCP request timeout.",
+        inputSchema={
+            "type": "object",
+            "properties": {"code": {"type": "string"}},
+            "required": ["code"]
+        }
+    ),
+    Tool(
+        name="get_job_result",
+        description="Get the status/result of an async job by job_id. "
+                    "Optionally block up to 'timeout' seconds.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string"},
+                "timeout": {"type": "number", "default": 0,
+                            "description": "Seconds to block waiting (0 = return immediately)"}
+            },
+            "required": ["job_id"]
+        }
+    ),
+    Tool(
+        name="list_jobs",
+        description="List all async execution jobs and their statuses.",
+        inputSchema={"type": "object", "properties": {}, "required": []}
+    ),
+]

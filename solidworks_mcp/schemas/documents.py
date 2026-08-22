@@ -1,0 +1,72 @@
+"""
+SolidWorks MCP tool schemas: documents
+--------------------------------------
+Document lifecycle: create, open, save, close, inspect.
+
+Split out of server.py, which had grown past 3800 lines with roughly half of
+that a single list literal. The schemas are data, not behaviour: keeping them
+beside the dispatch code made both harder to find.
+"""
+
+from mcp.types import Tool
+
+TOOLS = [
+    Tool(
+        name="create_new_part",
+        description="Create a new part document.",
+        inputSchema={"type": "object", "properties": {}, "required": []}
+    ),
+    Tool(
+        name="create_new_assembly",
+        description="Create a new assembly document.",
+        inputSchema={"type": "object", "properties": {}, "required": []}
+    ),
+    Tool(
+        name="open_document",
+        description="Open an existing SolidWorks document.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "filepath": {"type": "string", "description": "Path to file"}
+            },
+            "required": ["filepath"]
+        }
+    ),
+    Tool(
+        name="save_document",
+        description="Save the active document. Save3 handled with proper "
+                    "out-parameters (no Type mismatch on SW2026).",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "filepath": {"type": "string", "description": "Path to save (optional for Save As)"}
+            },
+            "required": []
+        }
+    ),
+    Tool(
+        name="close_document",
+        description="Close the active document. RECOVERY: close_document("
+                    "save=false) then open_document reverts the model to the "
+                    "untouched on-disk copy (use after Freeze Bar / in-memory "
+                    "corruption).",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "save": {"type": "boolean", "default": False, "description": "Save before closing"}
+            },
+            "required": []
+        }
+    ),
+    Tool(
+        name="get_document_info",
+        description="Get info about the active document (title, type, "
+                    "path, feature/body counts). FIXED for SW2026.",
+        inputSchema={"type": "object", "properties": {}, "required": []}
+    ),
+    Tool(
+        name="list_open_documents",
+        description="List all open documents.",
+        inputSchema={"type": "object", "properties": {}, "required": []}
+    ),
+]

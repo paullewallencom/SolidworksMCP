@@ -5879,5 +5879,47 @@ class DrawingTests(unittest.TestCase):
             self.assertFalse(_is_effectively_mutating(tool, {}), tool)
 
 
+
+# ============================================================================
+# Tool schema package
+# ============================================================================
+
+class SchemaPackageTests(unittest.TestCase):
+    def test_every_family_module_is_composed_into_tool_schemas(self):
+        from solidworks_mcp import schemas
+
+        composed = []
+        for name in schemas.__all__:
+            if name != "TOOL_SCHEMAS":
+                composed.extend(getattr(schemas, name))
+        self.assertEqual([t.name for t in composed],
+                         [t.name for t in schemas.TOOL_SCHEMAS])
+
+    def test_no_tool_name_is_declared_twice(self):
+        from solidworks_mcp.schemas import TOOL_SCHEMAS
+
+        names = [tool.name for tool in TOOL_SCHEMAS]
+        self.assertEqual(len(names), len(set(names)),
+                         sorted(n for n in set(names) if names.count(n) > 1))
+
+    def test_the_served_tool_list_is_the_schema_package_plus_new_tools(self):
+        from solidworks_mcp.schemas import TOOL_SCHEMAS
+        from solidworks_mcp.tool_registry import NEW_TOOL_NAMES
+
+        served = {tool.name for tool in asyncio.run(list_tools())}
+        self.assertEqual(served,
+                         {t.name for t in TOOL_SCHEMAS} | NEW_TOOL_NAMES)
+
+    def test_every_schema_declares_an_object_input(self):
+        from solidworks_mcp.schemas import TOOL_SCHEMAS
+
+        for tool in TOOL_SCHEMAS:
+            self.assertEqual(tool.inputSchema.get("type"), "object", tool.name)
+            self.assertIn("properties", tool.inputSchema, tool.name)
+            for required in tool.inputSchema.get("required", []):
+                self.assertIn(required, tool.inputSchema["properties"],
+                              f"{tool.name}.{required}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
