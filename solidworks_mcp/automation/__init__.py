@@ -17,6 +17,7 @@ from .transactions import TransactionOperations
 from .parametric import ParametricSketchOperations
 from .vectorization import ImageSketchOperations
 from .high_level import HighLevelOperations
+from .config_properties import ConfigPropertiesOperations
 
 
 # MoreFeatureOperations precedes FeatureOperations so its improved
@@ -27,7 +28,7 @@ class SolidWorksAutomation(_BaseAutomation, DocumentOperations,
                            SketchOperations, MoreFeatureOperations,
                            FeatureOperations, AdvancedFeatureOperations,
                            BodyOperations, GeometryProbeOperations,
-                           ViewOperations):
+                           ViewOperations, ConfigPropertiesOperations):
     """
     Complete SolidWorks automation class
 
@@ -67,4 +68,5 @@ __all__ = [
     "ParametricSketchOperations",
     "ImageSketchOperations",
     "HighLevelOperations",
+    "ConfigPropertiesOperations",
 ]

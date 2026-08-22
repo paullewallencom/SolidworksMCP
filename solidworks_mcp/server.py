@@ -1136,6 +1136,199 @@ async def list_tools() -> list[Tool]:
             }
         ),
 
+        # -------------------- Configurations --------------------
+        Tool(
+            name="list_configurations",
+            description="List all configurations of the active document and "
+                        "indicate which one is active.",
+            inputSchema={"type": "object", "properties": {}, "required": []}
+        ),
+        Tool(
+            name="activate_configuration",
+            description="Activate a configuration by name in the active document.",
+            inputSchema={
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"]
+            }
+        ),
+
+        # -------------------- Custom properties --------------------
+        Tool(
+            name="list_custom_properties",
+            description="List custom properties of the active document. "
+                        "Empty configuration = document-level (file) properties.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "configuration": {"type": "string",
+                                      "description": "Configuration name, or empty for document-level properties"}
+                },
+                "required": []
+            }
+        ),
+        Tool(
+            name="set_custom_property",
+            description="Set (create or overwrite) a custom property on the "
+                        "active document.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "value": {"type": "string"},
+                    "configuration": {"type": "string",
+                                      "description": "Configuration name, or empty for document-level properties"}
+                },
+                "required": ["name", "value"]
+            }
+        ),
+        Tool(
+            name="delete_custom_property",
+            description="Delete a custom property from the active document.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "configuration": {"type": "string",
+                                      "description": "Configuration name, or empty for document-level properties"}
+                },
+                "required": ["name"]
+            }
+        ),
+
+        # -------------------- Material --------------------
+        Tool(
+            name="get_material",
+            description="Get the material assigned to the active part.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "configuration": {"type": "string",
+                                      "description": "Configuration name, or empty for the active configuration"}
+                },
+                "required": []
+            }
+        ),
+        Tool(
+            name="set_material",
+            description="Assign a material to the active part, e.g. "
+                        "'1060 Alloy', 'AISI 304', 'ABS', 'Plain Carbon Steel'.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "material_name": {"type": "string",
+                                      "description": "Material name exactly as it appears in the SOLIDWORKS Materials database"},
+                    "configuration": {"type": "string",
+                                      "description": "Configuration name, or empty for the active configuration"},
+                    "database": {"type": "string", "default": "SOLIDWORKS Materials",
+                                "description": "Material database name"}
+                },
+                "required": ["material_name"]
+            }
+        ),
+
+        # -------------------- Dimensions (existing, by name) --------------------
+        Tool(
+            name="get_dimension",
+            description="Read a dimension value from the active document. Use "
+                        "the full name shown in SolidWorks, e.g. 'D1@Sketch1' "
+                        "or 'D1@Boss-Extrude1'.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "dimension_name": {"type": "string"},
+                    "unit": {"type": "string"}
+                },
+                "required": ["dimension_name"]
+            }
+        ),
+        Tool(
+            name="set_dimension",
+            description="Change an existing dimension value in the active "
+                        "document and rebuild. Linear values in the given "
+                        "unit (default mm), angular values in degrees.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "dimension_name": {"type": "string"},
+                    "value": {"type": "number"},
+                    "is_angle": {"type": "boolean", "default": False},
+                    "unit": {"type": "string"}
+                },
+                "required": ["dimension_name", "value"]
+            }
+        ),
+
+        # -------------------- Equations / global variables --------------------
+        Tool(
+            name="list_equations",
+            description="List the equations and global variables of the "
+                        "active document.",
+            inputSchema={"type": "object", "properties": {}, "required": []}
+        ),
+        Tool(
+            name="add_equation",
+            description="Add an equation or global variable to the active "
+                        "document. Examples: '\"Width\" = 50mm' (global "
+                        "variable) or '\"D1@Sketch1\" = \"Width\" * 2' "
+                        "(equation).",
+            inputSchema={
+                "type": "object",
+                "properties": {"equation": {"type": "string"}},
+                "required": ["equation"]
+            }
+        ),
+        Tool(
+            name="set_equation",
+            description="Modify an existing equation by index (see "
+                        "list_equations for indices).",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "index": {"type": "integer"},
+                    "equation": {"type": "string"}
+                },
+                "required": ["index", "equation"]
+            }
+        ),
+        Tool(
+            name="delete_equation",
+            description="Delete an equation by index (see list_equations for "
+                        "indices).",
+            inputSchema={
+                "type": "object",
+                "properties": {"index": {"type": "integer"}},
+                "required": ["index"]
+            }
+        ),
+
+        # -------------------- Mass properties (whole document) --------------------
+        Tool(
+            name="get_mass_properties",
+            description="Mass, volume, surface area and centre of mass of the "
+                        "whole active Part or Assembly document (vs. "
+                        "body_volume, which is per-body and Part-only).",
+            inputSchema={
+                "type": "object",
+                "properties": {"unit": {"type": "string"}},
+                "required": []
+            }
+        ),
+
+        # -------------------- Rebuild --------------------
+        Tool(
+            name="rebuild_document",
+            description="Rebuild the active document (Ctrl+B). Set force=true "
+                        "for a full forced rebuild (Ctrl+Q).",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "force": {"type": "boolean", "default": False}
+                },
+                "required": []
+            }
+        ),
+
         # -------------------- Ray probing --------------------
         Tool(
             name="probe_ray",
@@ -2300,6 +2493,72 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             result = sw_automation.check_clearance(
                 arguments.get("body_a", ""), arguments.get("body_b", ""),
                 arguments.get("min_clearance"), arguments.get("unit"))
+
+        # -------------------- Configurations --------------------
+        elif name == "list_configurations":
+            result = sw_automation.list_configurations()
+
+        elif name == "activate_configuration":
+            result = sw_automation.activate_configuration(
+                arguments.get("name", ""))
+
+        # -------------------- Custom properties --------------------
+        elif name == "list_custom_properties":
+            result = sw_automation.list_custom_properties(
+                arguments.get("configuration", ""))
+
+        elif name == "set_custom_property":
+            result = sw_automation.set_custom_property(
+                arguments.get("name", ""), arguments.get("value", ""),
+                arguments.get("configuration", ""))
+
+        elif name == "delete_custom_property":
+            result = sw_automation.delete_custom_property(
+                arguments.get("name", ""), arguments.get("configuration", ""))
+
+        # -------------------- Material --------------------
+        elif name == "get_material":
+            result = sw_automation.get_material(
+                arguments.get("configuration", ""))
+
+        elif name == "set_material":
+            result = sw_automation.set_material(
+                arguments.get("material_name", ""),
+                arguments.get("configuration", ""),
+                arguments.get("database", "SOLIDWORKS Materials"))
+
+        # -------------------- Dimensions (existing, by name) --------------------
+        elif name == "get_dimension":
+            result = sw_automation.get_dimension(
+                arguments.get("dimension_name", ""), arguments.get("unit"))
+
+        elif name == "set_dimension":
+            result = sw_automation.set_dimension(
+                arguments.get("dimension_name", ""), arguments.get("value"),
+                arguments.get("is_angle", False), arguments.get("unit"))
+
+        # -------------------- Equations / global variables --------------------
+        elif name == "list_equations":
+            result = sw_automation.list_equations()
+
+        elif name == "add_equation":
+            result = sw_automation.add_equation(arguments.get("equation", ""))
+
+        elif name == "set_equation":
+            result = sw_automation.set_equation(
+                arguments.get("index"), arguments.get("equation", ""))
+
+        elif name == "delete_equation":
+            result = sw_automation.delete_equation(arguments.get("index"))
+
+        # -------------------- Mass properties (whole document) --------------------
+        elif name == "get_mass_properties":
+            result = sw_automation.get_mass_properties(arguments.get("unit"))
+
+        # -------------------- Rebuild --------------------
+        elif name == "rebuild_document":
+            result = sw_automation.rebuild_document(
+                arguments.get("force", False))
 
         # -------------------- Ray probing --------------------
         elif name == "probe_ray":
