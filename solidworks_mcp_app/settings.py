@@ -5,12 +5,17 @@ Everything the user can change about a session - which model answers, how
 hard it thinks, whether tool calls need approving, and where the MCP server
 lives - is one JSON file under %LOCALAPPDATA%.
 
-The API key is the one field that is read from the environment first. A key
-in ANTHROPIC_API_KEY belongs to the machine and is shared with every other
-tool on it; a key typed into the Settings tab is written to the same JSON
-file, which is convenient but is not a secret store, so the file is created
-with owner-only permissions and the key is never sent back to the UI - only
-whether one is present.
+Two backends can answer a message, and which one is chosen decides what the
+session costs. 'claude_code' runs through the Claude Code CLI and is billed
+to whatever subscription that CLI is signed in with; it needs no key here at
+all. 'api' calls the Anthropic API directly and needs one.
+
+The API key is therefore only relevant to the second backend. It is the one
+field read from the environment first: a key in ANTHROPIC_API_KEY belongs to
+the machine and is shared with every other tool on it; a key typed into the
+Settings tab is written to the same JSON file, which is convenient but is
+not a secret store, so the file is created with owner-only permissions and
+the key is never sent back to the UI - only whether one is present.
 """
 
 import json
@@ -38,6 +43,18 @@ AVAILABLE_MODELS: List[Dict[str, str]] = [
 ]
 
 DEFAULT_MODEL = "claude-sonnet-5"
+
+# Where the answers come from. The Claude Code CLI is the default because it
+# spends a subscription the user most likely already has, rather than asking
+# for a key and billing separately.
+BACKENDS: List[Dict[str, str]] = [
+    {"id": "claude_code", "label": "Claude Code",
+     "note": "Uses the Claude Code CLI login and its plan; no API key"},
+    {"id": "api", "label": "Anthropic API",
+     "note": "Calls the API directly; needs a key and bills credits"},
+]
+BACKEND_IDS = [backend["id"] for backend in BACKENDS]
+DEFAULT_BACKEND = "claude_code"
 
 # Effort choices, in the order the picker shows them. 'auto' hands the
 # decision to the classifier in effort.py.
@@ -80,6 +97,7 @@ def default_server_command() -> List[str]:
 class Settings:
     """One user's configuration."""
 
+    backend: str = DEFAULT_BACKEND
     model: str = DEFAULT_MODEL
     effort: str = "auto"
     max_tokens: int = DEFAULT_MAX_TOKENS
@@ -91,6 +109,9 @@ class Settings:
     # Extra guidance appended to the system prompt, for shop conventions the
     # agent cannot infer - default material, drawing standard, units.
     system_prompt_extra: str = ""
+    # Where the Claude Code CLI lives, for installs the SDK cannot find on
+    # its own. Empty means 'let the SDK look', which is the normal case.
+    cli_path: str = ""
 
     # --- validation ------------------------------------------------------
     def normalized(self) -> "Settings":
@@ -100,6 +121,9 @@ class Settings:
         Settings arrive from a JSON file that a user may have edited and from
         a UI that may be older than this code, so nothing is taken on trust.
         """
+        backend = (self.backend or "").strip().lower() or DEFAULT_BACKEND
+        if backend not in BACKEND_IDS:
+            backend = DEFAULT_BACKEND
         model = (self.model or "").strip() or DEFAULT_MODEL
         effort = (self.effort or "auto").strip().lower()
         if effort not in EFFORT_CHOICES:
@@ -116,6 +140,7 @@ class Settings:
             command = default_server_command()
 
         return Settings(
+            backend=backend,
             model=model,
             effort=effort,
             max_tokens=max_tokens,
@@ -123,6 +148,7 @@ class Settings:
             api_key=(self.api_key or "").strip(),
             server_command=command,
             system_prompt_extra=(self.system_prompt_extra or "").strip(),
+            cli_path=(self.cli_path or "").strip(),
         )
 
     # --- key -------------------------------------------------------------
@@ -137,6 +163,10 @@ class Settings:
 
     def has_api_key(self) -> bool:
         return bool(self.resolve_api_key())
+
+    def needs_api_key(self) -> bool:
+        """Whether the chosen backend cannot run without a key."""
+        return self.backend == "api" and not self.has_api_key()
 
     def api_key_source(self) -> Optional[str]:
         if os.environ.get(API_KEY_ENV, "").strip():
@@ -163,6 +193,8 @@ class Settings:
         data["api_key_source"] = self.api_key_source()
         data["models"] = AVAILABLE_MODELS
         data["effort_choices"] = EFFORT_CHOICES
+        data["backends"] = BACKENDS
+        data["needs_api_key"] = self.needs_api_key()
         return data
 
     @classmethod

@@ -49,7 +49,7 @@ upstream release exposed **82 tools** covering sketches, solid features,
 bodies, probes, vectorization and the transactional layer. This fork brings
 that to **143 tools** and the server's test suite from 155 to **382 tests**.
 It also adds a desktop application that uses the server, with a suite of its
-own; all **454 tests** pass.
+own; all **474 tests** pass.
 
 The additions follow the discipline the upstream project already established:
 no COM return value is trusted. Every new operation reads the resulting state
@@ -208,13 +208,46 @@ driven in plain language without a separate editor or IDE in the loop.
 
 ```powershell
 python -m pip install -e ".[app]"
-$env:ANTHROPIC_API_KEY = "sk-ant-..."
 python -m solidworks_mcp_app
 ```
 
+`--browser` opens the interface in the default browser instead of a native
+window, and `--no-window` serves it without opening anything.
+
+### Which account pays for it
+
+The window can be answered by either of two backends, chosen in the sidebar.
+
+**Claude Code** is the default and needs no key. It runs the conversation
+through the Claude Code CLI, which means the session is billed to whatever
+that CLI is signed in with - a Pro or Max subscription included - and the
+plan's remaining headroom is reported in the transcript when the CLI sends
+it. It requires the CLI to be installed and signed in once:
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+claude
+```
+
+The native `claude.exe` is what is needed here; the npm package installs a
+`.cmd` shim that cannot be launched directly. The login is interactive and
+belongs to the user - nothing in this application reads, stores or forwards
+those credentials. If the CLI ends up somewhere the SDK cannot find, set its
+path as `cli_path` in the settings file.
+
+**Anthropic API** is the alternative. It calls the API directly and needs a
+key, which is billed to Console credits rather than to a plan:
+
+```powershell
+$env:ANTHROPIC_API_KEY = "sk-ant-..."
+```
+
 The key can also be entered in the window; the environment variable wins when
-both are set. `--browser` opens the interface in the default browser instead
-of a native window, and `--no-window` serves it without opening anything.
+both are set.
+
+Either way the tools, the approval gate and the effort classifier are the
+same, and so is what appears on screen - the backend decides who is billed,
+not what the application can do.
 
 What the window adds over a general-purpose MCP client:
 
@@ -367,7 +400,7 @@ The repository contains the deterministic unit and regression suite:
 python -m unittest discover -s tests -p "test_*.py"
 ```
 
-The suite passes **454 tests**. These tests do not replace live acceptance
+The suite passes **474 tests**. These tests do not replace live acceptance
 for COM behavior: qualifying another SOLIDWORKS major version should also cover
 standard planes, planar faces, existing-sketch activation, view recovery,
 features, transactions, vectorization, and export.

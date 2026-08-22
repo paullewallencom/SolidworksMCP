@@ -6,9 +6,12 @@ one MCP client and one agent for the life of the process, serves the static
 UI, and streams a turn as server-sent events.
 
 It binds to 127.0.0.1 on a port the operating system picks, and is not meant
-to be reachable from anywhere else: it holds an API key and it drives a CAD
-application on this machine. There is one conversation and no user identity,
-because there is one window.
+to be reachable from anywhere else: it may hold an API key and it drives a
+CAD application on this machine. There is one conversation and no user
+identity, because there is one window.
+
+Which agent answers depends on the backend setting, and both speak the same
+event protocol, so the interface does not know or care which one is running.
 """
 
 import asyncio
@@ -43,7 +46,7 @@ class AppState:
     def __init__(self):
         self.settings: Settings = load_settings()
         self.mcp: Optional[SolidWorksMCPClient] = None
-        self.agent: Optional[ChatAgent] = None
+        self.agent: Optional[Any] = None
         self._document: Dict[str, Any] = {}
         self._document_at: float = 0.0
         # Whether the MCP server is attached to a running SOLIDWORKS, which
@@ -55,9 +58,35 @@ class AppState:
     def current_settings(self) -> Settings:
         return self.settings
 
+    def build_agent(self) -> Any:
+        """
+        The agent the backend setting asks for.
+
+        The Claude Code backend is imported here rather than at module scope
+        because its SDK is only needed when that backend is chosen, and an
+        install that never uses it should not have to have it.
+        """
+        if self.settings.backend == "claude_code":
+            from .claude_code_agent import ClaudeCodeAgent
+
+            return ClaudeCodeAgent(self.current_settings,
+                                   self.settings.server_command)
+        return ChatAgent(self.mcp, self.current_settings)
+
+    async def use_backend(self) -> None:
+        """Swap the agent when the backend setting changed."""
+        wanted = self.settings.backend
+        if self.agent is not None and getattr(self.agent, "backend_id",
+                                              None) == wanted:
+            return
+        old, self.agent = self.agent, None
+        if old is not None:
+            await _shutdown_agent(old)
+        self.agent = self.build_agent()
+
     async def start(self) -> None:
         self.mcp = SolidWorksMCPClient(self.settings.server_command)
-        self.agent = ChatAgent(self.mcp, self.current_settings)
+        self.agent = self.build_agent()
         await self.mcp.start()
         if self.mcp.connected:
             # Attaching to the running SOLIDWORKS session up front means the
@@ -79,7 +108,7 @@ class AppState:
 
     async def stop(self) -> None:
         if self.agent:
-            self.agent.cancel()
+            await _shutdown_agent(self.agent)
         if self.mcp:
             await self.mcp.stop()
 
@@ -101,6 +130,14 @@ class AppState:
             self.solidworks["connected"] = True
         self._document_at = now
         return self._document
+
+
+async def _shutdown_agent(agent: Any) -> None:
+    """Cancel a turn and release whatever the agent is holding."""
+    agent.cancel()
+    closer = getattr(agent, "stop", None)
+    if closer is not None:
+        await closer()
 
 
 state = AppState()
@@ -132,6 +169,7 @@ async def status():
             "info": mcp.server_info if mcp else {},
         },
         "solidworks": state.solidworks,
+        "rate_limit": getattr(agent, "rate_limit", {}) if agent else {},
         "settings": state.settings.public_dict(),
         "busy": bool(agent and agent.busy),
         "pending_approvals": agent.gate.pending if agent else [],
@@ -176,6 +214,10 @@ async def get_settings():
 @app.post("/api/settings")
 async def post_settings(changes: Dict[str, Any]):
     state.settings = update_settings(changes)
+    # Model and effort are read per turn, but the backend decides which agent
+    # object exists at all, so a change there is applied now.
+    if not (state.agent and state.agent.busy):
+        await state.use_backend()
     return state.settings.public_dict()
 
 

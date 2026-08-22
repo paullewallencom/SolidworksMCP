@@ -238,6 +238,15 @@ function handle(event) {
       $("usage-meta").textContent =
         `${event.input_tokens} in · ${event.output_tokens} out`;
       break;
+    case "rate_limit": {
+      // Only the Claude Code backend reports this, and it is the number that
+      // decides whether the next message will be answered at all.
+      const used = typeof event.utilization === "number"
+        ? ` · ${Math.round(event.utilization)}% of the plan used` : "";
+      const resets = event.resets_at ? ` · resets ${event.resets_at}` : "";
+      addNotice(`Plan limit ${event.status || "reached"}${used}${resets}.`);
+      break;
+    }
     case "cancelled":
       addNotice("Stopped.");
       break;
@@ -334,6 +343,22 @@ async function stop() {
 
 function applySettings(data) {
   settings = data;
+
+  const backends = $("backend-select");
+  backends.innerHTML = "";
+  for (const backend of data.backends || []) {
+    const option = element("option", null, backend.label);
+    option.value = backend.id;
+    option.title = backend.note || "";
+    backends.appendChild(option);
+  }
+  backends.value = data.backend;
+  const chosen = (data.backends || []).find((b) => b.id === data.backend);
+  $("backend-hint").textContent = chosen ? chosen.note : "";
+  // The key only matters to the API backend, so the panel is out of the way
+  // when the Claude Code login is what pays for the session.
+  $("key-block").classList.toggle("hidden", data.backend !== "api");
+
   const models = $("model-select");
   models.innerHTML = "";
   const ids = new Set();
@@ -366,6 +391,8 @@ function applySettings(data) {
   $("key-state").textContent = data.has_api_key
     ? `Key loaded from ${data.api_key_source}.`
     : "No key. Set ANTHROPIC_API_KEY or paste one below.";
+  $("conventions-title").className =
+    data.backend === "api" ? "panel-title spaced" : "panel-title";
 }
 
 function applyStatus(data) {
@@ -450,6 +477,9 @@ $("reconnect").addEventListener("click", async () => {
   applyStatus(await post("/api/reconnect"));
   refreshDocument(true);
 });
+
+$("backend-select").addEventListener("change", (event) =>
+  post("/api/settings", {backend: event.target.value}).then(applySettings));
 
 $("model-select").addEventListener("change", (event) =>
   post("/api/settings", {model: event.target.value}).then(applySettings));

@@ -10,6 +10,10 @@ refused - and that is what is covered.
 The MCP client and the Anthropic client are both replaced by fakes: one
 records the calls that reached SOLIDWORKS, the other replays a scripted
 response. Everything between them is the real code.
+
+The Claude Code backend is covered the same way, with real SDK message
+objects fed through the translation and a stand-in for the client, so no
+CLI is started and no subscription is spent by running the tests.
 """
 
 import asyncio
@@ -33,6 +37,16 @@ from solidworks_mcp_app.mcp_client import (ToolOutcome, _parse_payload,
                                            SolidWorksMCPClient)
 from solidworks_mcp_app.settings import (Settings, load_settings,
                                          save_settings, update_settings)
+
+try:
+    import claude_agent_sdk as sdk
+
+    from solidworks_mcp_app.claude_code_agent import (ClaudeCodeAgent,
+                                                      _reports_failure,
+                                                      base_tool_name)
+    HAVE_SDK = True
+except ImportError:  # pragma: no cover - the backend is an optional install
+    HAVE_SDK = False
 
 
 def run(coroutine):
@@ -743,6 +757,286 @@ class AgentTests(unittest.TestCase):
             await first.aclose()
 
         run(scenario())
+
+
+# ============================================================================
+# Claude Code backend
+# ============================================================================
+class FakeContext:
+    """What the SDK hands the permission callback."""
+
+    def __init__(self, tool_use_id="call-1"):
+        self.tool_use_id = tool_use_id
+        self.suggestions = []
+
+
+@unittest.skipUnless(HAVE_SDK, "claude-agent-sdk is not installed")
+class ClaudeCodeAgentTests(unittest.TestCase):
+    """The backend that spends the Claude Code plan instead of a key."""
+
+    def _agent(self, **overrides):
+        base = {"backend": "claude_code", "auto_approve": False}
+        base.update(overrides)
+        settings = Settings(**base).normalized()
+        return ClaudeCodeAgent(lambda: settings, ["python", "server.py"],
+                               ), settings
+
+    # --- names -----------------------------------------------------------
+    def test_the_server_prefix_is_stripped_from_tool_names(self):
+        self.assertEqual(base_tool_name("mcp__solidworks__cut_extrude"),
+                         "cut_extrude")
+        self.assertEqual(base_tool_name("cut_extrude"), "cut_extrude")
+
+    def test_a_payload_that_says_it_failed_is_a_failure(self):
+        self.assertTrue(_reports_failure('{"success": false, "message": "x"}'))
+        self.assertTrue(_reports_failure('{"success":false}'))
+        self.assertFalse(_reports_failure('{"success": true}'))
+
+    # --- options ---------------------------------------------------------
+    def test_the_cad_server_is_the_only_tool_source(self):
+        chat, settings = self._agent()
+        options = chat._options(settings, resolve_effort("listele", "low"))
+
+        # No file system and no shell: a CAD window has no business editing
+        # files on the machine.
+        self.assertEqual(options.tools, [])
+        self.assertEqual(options.allowed_tools, ["mcp__solidworks"])
+        self.assertEqual(options.mcp_servers["solidworks"]["command"],
+                         "python")
+
+    def test_the_lowest_effort_disables_thinking(self):
+        chat, settings = self._agent()
+        options = chat._options(settings, resolve_effort("x", "none"))
+
+        self.assertIsNone(options.effort)
+        self.assertEqual(options.thinking, {"type": "disabled"})
+
+    def test_a_thinking_level_is_passed_as_effort(self):
+        chat, settings = self._agent()
+        options = chat._options(settings, resolve_effort("x", "high"))
+
+        self.assertEqual(options.effort, "high")
+        self.assertIsNone(options.thinking)
+
+    def test_the_session_is_reused_until_the_options_change(self):
+        chat, settings = self._agent()
+        low = resolve_effort("x", "low")
+        first = chat._options_signature(settings, low)
+
+        self.assertEqual(first, chat._options_signature(settings, low))
+        self.assertNotEqual(first, chat._options_signature(
+            settings, resolve_effort("x", "high")))
+
+    def test_no_api_key_is_needed_for_this_backend(self):
+        _, settings = self._agent()
+        self.assertFalse(settings.needs_api_key())
+        self.assertTrue(Settings(backend="api").normalized().needs_api_key())
+
+    # --- approval --------------------------------------------------------
+    def _permission(self, chat, tool, arguments, answer=None):
+        async def scenario():
+            chat._events = asyncio.Queue()
+            task = asyncio.create_task(
+                chat._can_use_tool(tool, arguments, FakeContext()))
+            events = []
+            while True:
+                await asyncio.sleep(0)
+                if answer is not None and chat.gate.pending:
+                    chat.gate.resolve("call-1", answer)
+                if task.done() and chat._events.empty():
+                    break
+                if not chat._events.empty():
+                    events.append(chat._events.get_nowait())
+            return events, await task
+
+        return run(scenario())
+
+    def test_reading_the_model_runs_without_asking(self):
+        chat, _ = self._agent()
+        events, result = self._permission(
+            chat, "mcp__solidworks__list_features", {})
+
+        self.assertFalse(events[0]["needs_approval"])
+        self.assertEqual(events[0]["name"], "list_features")
+        self.assertEqual(result.behavior, "allow")
+
+    def test_changing_the_model_waits_for_an_answer(self):
+        chat, _ = self._agent()
+        events, result = self._permission(
+            chat, "mcp__solidworks__cut_extrude", {"depth": 5}, answer=True)
+
+        self.assertTrue(events[0]["needs_approval"])
+        self.assertEqual(events[0]["risk"], "write")
+        self.assertIn("tool_approved", [event["type"] for event in events])
+        self.assertEqual(result.behavior, "allow")
+
+    def test_a_refused_call_is_told_not_to_repeat_itself(self):
+        chat, _ = self._agent()
+        events, result = self._permission(
+            chat, "mcp__solidworks__delete_feature", {"name": "Boss"},
+            answer=False)
+
+        self.assertIn("tool_denied", [event["type"] for event in events])
+        self.assertEqual(result.behavior, "deny")
+        self.assertIn("do not run it again", result.message.lower())
+
+    def test_auto_accept_skips_the_question(self):
+        chat, _ = self._agent(auto_approve=True)
+
+        async def scenario():
+            chat._auto_approve = True
+            chat._events = asyncio.Queue()
+            return await chat._can_use_tool("mcp__solidworks__cut_extrude",
+                                            {}, FakeContext())
+
+        self.assertEqual(run(scenario()).behavior, "allow")
+        self.assertEqual(chat.gate.pending, [])
+
+    # --- translation -----------------------------------------------------
+    def test_streamed_text_and_reasoning_become_deltas(self):
+        chat, _ = self._agent()
+        thinking = sdk.StreamEvent(uuid="u", session_id="s", event={
+            "type": "content_block_delta",
+            "delta": {"type": "thinking_delta", "thinking": "plan"}})
+        text = sdk.StreamEvent(uuid="u", session_id="s", event={
+            "type": "content_block_delta",
+            "delta": {"type": "text_delta", "text": "done"}})
+
+        self.assertEqual(chat._translate(thinking),
+                         [{"type": "thinking_delta", "text": "plan"}])
+        self.assertEqual(chat._translate(text),
+                         [{"type": "text_delta", "text": "done"}])
+
+    def test_a_tool_result_is_labelled_with_its_tool(self):
+        chat, _ = self._agent()
+        chat._translate(sdk.AssistantMessage(
+            content=[sdk.ToolUseBlock(id="call-9",
+                                      name="mcp__solidworks__extrude_sketch",
+                                      input={})],
+            model="claude-sonnet-5", session_id="s"))
+        events = chat._translate(sdk.UserMessage(content=[
+            sdk.ToolResultBlock(tool_use_id="call-9",
+                                content=[{"type": "text",
+                                          "text": "Boss-Extrude1 created"}])]))
+
+        self.assertEqual(events[0]["name"], "extrude_sketch")
+        self.assertTrue(events[0]["ok"])
+        self.assertEqual(events[0]["summary"], "Boss-Extrude1 created")
+
+    def test_a_result_saying_it_failed_is_reported_as_failed(self):
+        chat, _ = self._agent()
+        events = chat._translate(sdk.UserMessage(content=[
+            sdk.ToolResultBlock(tool_use_id="call-1",
+                                content='{"success": false}')]))
+
+        self.assertFalse(events[0]["ok"])
+        self.assertTrue(chat._turn_failed)
+
+    def test_the_session_is_remembered_so_the_next_turn_resumes_it(self):
+        chat, settings = self._agent()
+        chat._translate(sdk.ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1,
+            is_error=False, num_turns=1, session_id="abc-123",
+            usage={"input_tokens": 10, "output_tokens": 3}))
+
+        self.assertEqual(chat._session_id, "abc-123")
+        self.assertEqual(
+            chat._options(settings, resolve_effort("x", "low")).resume,
+            "abc-123")
+
+    def test_the_end_of_a_turn_reports_what_it_used(self):
+        chat, _ = self._agent()
+        events = chat._translate(sdk.ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1,
+            is_error=False, num_turns=1, session_id="s",
+            usage={"input_tokens": 40, "output_tokens": 7},
+            total_cost_usd=0.02))
+
+        self.assertEqual(events[0], {"type": "usage", "input_tokens": 40,
+                                     "output_tokens": 7, "cost_usd": 0.02})
+        self.assertEqual(events[-1]["type"], "turn_end")
+
+    def test_the_plan_limit_reaches_the_window(self):
+        chat, _ = self._agent()
+        info = sdk.RateLimitInfo(status="allowed_warning", raw={},
+                                 utilization=91.0, resets_at="soon")
+        events = chat._translate(sdk.RateLimitEvent(rate_limit_info=info,
+                                                    uuid="u", session_id="s"))
+
+        self.assertEqual(events[0]["type"], "rate_limit")
+        self.assertEqual(events[0]["utilization"], 91.0)
+        self.assertEqual(chat.rate_limit["status"], "allowed_warning")
+
+    # --- the turn --------------------------------------------------------
+    def test_a_missing_cli_is_explained_rather_than_raised(self):
+        chat, _ = self._agent()
+
+        async def boom(settings, decision):
+            raise sdk.CLINotFoundError("not found")
+
+        chat._ensure_client = boom
+        events = run(self._collect(chat, "listele"))
+
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertIn("install.ps1", events[-1]["message"])
+
+    def test_a_turn_streams_what_the_session_sends(self):
+        chat, _ = self._agent()
+        messages = [
+            sdk.StreamEvent(uuid="u", session_id="s", event={
+                "type": "content_block_delta",
+                "delta": {"type": "text_delta", "text": "Two features."}}),
+            sdk.ResultMessage(subtype="success", duration_ms=1,
+                              duration_api_ms=1, is_error=False, num_turns=1,
+                              session_id="s",
+                              usage={"input_tokens": 5, "output_tokens": 2}),
+        ]
+
+        async def ensure(settings, decision):
+            return FakeSDKClient(messages)
+
+        chat._ensure_client = ensure
+        events = run(self._collect(chat, "feature listesini çıkar"))
+        kinds = [event["type"] for event in events]
+
+        self.assertEqual(kinds[0], "effort")
+        self.assertIn("text_delta", kinds)
+        self.assertEqual(kinds[-1], "turn_end")
+
+    def test_a_second_turn_cannot_start_while_one_is_running(self):
+        chat, _ = self._agent()
+
+        async def scenario():
+            async with chat._busy:
+                return [event async for event in chat.run_turn("x")]
+
+        events = run(scenario())
+        self.assertEqual(events[0]["type"], "error")
+
+    @staticmethod
+    async def _collect(chat, prompt):
+        return [event async for event in chat.run_turn(prompt)]
+
+
+class FakeSDKClient:
+    """A connected session that replays messages instead of running a CLI."""
+
+    def __init__(self, messages):
+        self._messages = messages
+        self.prompts = []
+
+    async def query(self, prompt, session_id="default"):
+        self.prompts.append(prompt)
+
+    async def receive_response(self):
+        for message in self._messages:
+            yield message
+
+    async def disconnect(self):
+        pass
+
+    async def interrupt(self):
+        pass
 
 
 if __name__ == "__main__":

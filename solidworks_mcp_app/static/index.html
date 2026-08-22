@@ -36,7 +36,11 @@
       </div>
 
       <div class="panel">
-        <div class="panel-title">Model</div>
+        <div class="panel-title">Billing</div>
+        <select id="backend-select"></select>
+        <p class="hint" id="backend-hint"></p>
+
+        <div class="panel-title spaced">Model</div>
         <select id="model-select"></select>
 
         <div class="panel-title spaced">Effort</div>
@@ -54,13 +58,15 @@
       </div>
 
       <div class="panel grow">
-        <div class="panel-title">API key</div>
-        <div id="key-state" class="hint">Checking…</div>
-        <input type="password" id="api-key" placeholder="sk-ant-…"
-               autocomplete="off">
-        <button class="ghost-button small" id="save-key">Save key</button>
+        <div id="key-block">
+          <div class="panel-title">API key</div>
+          <div id="key-state" class="hint">Checking…</div>
+          <input type="password" id="api-key" placeholder="sk-ant-…"
+                 autocomplete="off">
+          <button class="ghost-button small" id="save-key">Save key</button>
+        </div>
 
-        <div class="panel-title spaced">Shop conventions</div>
+        <div class="panel-title" id="conventions-title">Shop conventions</div>
         <textarea id="prompt-extra" rows="3"
                   placeholder="Default material, drawing standard, units…"></textarea>
         <button class="ghost-button small" id="save-extra">Save</button>

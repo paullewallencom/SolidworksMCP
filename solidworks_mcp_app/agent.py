@@ -97,6 +97,10 @@ def _block_params(blocks: List[Any]) -> List[Dict[str, Any]]:
 class ChatAgent:
     """One window's conversation with Claude and with SOLIDWORKS."""
 
+    # Which backend setting builds this agent, so the server can tell whether
+    # the running agent still matches the configuration.
+    backend_id = "api"
+
     def __init__(self, mcp: SolidWorksMCPClient, settings_provider,
                  client_factory=None):
         self._mcp = mcp
