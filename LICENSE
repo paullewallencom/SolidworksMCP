@@ -34,9 +34,12 @@ requires.
 
 Modifications made in this fork are copyright (c) 2026 Arda Yeşil and are
 released under the same MIT License, so the terms above cover the work as a
-whole. They include, among other changes, the assembly component and mate
-operations, the loft/rib/draft/hole features, the drawing document support,
-the packaging metadata and continuous integration setup, and the tool schema
+whole. They include, among other changes, the drawing document support and its
+annotations, the assembly component and mate operations, the sheet metal
+tools and flat pattern export, the manufacturing package export, the document
+search and reference tracing tools, the loft/rib/draft/hole features, the
+configuration, property, material, dimension and equation tools, the
+packaging metadata and continuous integration setup, and the tool schema
 package.
 
 Model weights packaged under solidworks_mcp/models/lineart/ are third-party
