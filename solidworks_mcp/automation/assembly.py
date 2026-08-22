@@ -21,6 +21,7 @@ Two SOLIDWORKS behaviours drive the design:
 """
 
 import logging
+import math
 import os
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
@@ -46,6 +47,20 @@ SW_COMPONENT_FULLY_RESOLVED = 2
 
 # swDeleteSelectionOptions_e: absorbed + children
 SW_DELETE_ABSORBED = 1
+SW_DELETE_CHILDREN = 2
+
+# swComponentSuppressionState_e
+SUPPRESSION_STATES = {
+    "suppressed": 0,
+    "lightweight": 1,
+    "resolved": 2,
+    "fully_resolved": 3,
+}
+SUPPRESSION_NAMES = {0: "suppressed", 1: "lightweight", 2: "resolved",
+                     3: "fully_resolved"}
+
+# swInConfigurationOpts_e for SetComponentState
+CONFIG_OPTION_THIS = 2
 
 
 class AssemblyOperations:
@@ -861,5 +876,543 @@ class AssemblyOperations:
                  "coincident_is_interference": bool(coincident_is_interference)})
         except Exception as e:
             logger.error(f"check_assembly_interference error: {e}\n"
+                         f"{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+    # ========================================================================
+    # Component editing
+    # ========================================================================
+
+    def _select_components(self, doc, names, mark=0, append=False):
+        """
+        Select components by name, returning (components, missing names).
+
+        IComponent2.Select4 is used rather than SelectByID2 because a
+        component's selection name depends on the assembly title, which
+        differs between a saved and an unsaved assembly.
+        """
+        found, missing = [], []
+        for index, name in enumerate(names or []):
+            component = self._find_component(doc, name)
+            if component is None:
+                missing.append(name)
+                continue
+            selected = False
+            try:
+                typed_component = typed(component, "IComponent2") or component
+                selected = bool(typed_component.Select4(
+                    bool(append) or index > 0 or bool(found), None, False))
+            except Exception as exc:
+                logger.debug(f"Select4 failed for {name}: {exc}")
+            if not selected:
+                selected = bool(com_get(component, "Select2", True, int(mark),
+                                        default=False))
+            if selected:
+                if mark:
+                    com_get(doc.Extension, "SetSelectionMark", int(mark),
+                            default=None)
+                found.append(component)
+            else:
+                missing.append(name)
+        return found, missing
+
+    def delete_component(self, name: str,
+                         delete_children: bool = False) -> Dict:
+        """
+        Delete a component from the assembly.
+
+        Args:
+            name: Component name as reported by list_components
+            delete_children: Also delete features that depend on it
+        """
+        try:
+            doc, err = self._require_assembly()
+            if err:
+                return err
+            if not name:
+                return self._result(False, "name is required",
+                                    SwErrors.swInvalidInput)
+
+            component = self._find_component(doc, name)
+            if component is None:
+                existing = [c["name"] for c in
+                            (self._component_info(x)
+                             for x in self._iter_components(doc, True))]
+                return self._result(False,
+                    f"Component '{name}' not found. Existing: {existing}",
+                    SwErrors.swSelectionError, {"existing_components": existing})
+
+            doc.ClearSelection2(True)
+            found, missing = self._select_components(doc, [name])
+            if missing:
+                return self._result(False,
+                    f"Component '{name}' could not be selected",
+                    SwErrors.swSelectionError)
+
+            options = SW_DELETE_ABSORBED
+            if delete_children:
+                options |= SW_DELETE_CHILDREN
+            try:
+                doc.Extension.DeleteSelection2(options)
+            except Exception as exc:
+                logger.debug(f"DeleteSelection2 failed: {exc}")
+
+            doc.ClearSelection2(True)
+            if self._find_component(doc, name) is not None:
+                return self._result(False,
+                    f"Component '{name}' is still in the assembly. It may be "
+                    "referenced by a mate or a pattern that must go first.",
+                    SwErrors.swUnknownError, {"component": name})
+
+            remaining = [self._component_info(c)["name"]
+                         for c in self._iter_components(doc, True)]
+            com_get(doc, "EditRebuild3", default=False)
+            return self._result(True, f"Component '{name}' deleted",
+                SwErrors.swSuccess,
+                {"deleted": name, "remaining_components": remaining,
+                 "component_count": len(remaining)})
+        except Exception as e:
+            logger.error(f"delete_component error: {e}\n{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
+    def replace_component(self, name: str, path: str,
+                          configuration: str = None,
+                          all_instances: bool = False,
+                          reattach_mates: bool = True) -> Dict:
+        """
+        Replace a component with a different part or assembly.
+
+        Args:
+            name: Component to replace
+            path: Path to the replacement .sldprt or .sldasm
+            configuration: Configuration of the replacement; its last used
+                one when omitted
+            all_instances: Replace every instance of the same document
+            reattach_mates: Try to reattach the existing mates
+        """
+        try:
+            doc, err = self._require_assembly()
+            if err:
+                return err
+            if not name or not path:
+                return self._result(False, "name and path are required",
+                                    SwErrors.swInvalidInput)
+
+            path = os.path.abspath(path)
+            if not os.path.exists(path):
+                return self._result(False,
+                    f"Replacement file not found: {path}",
+                    SwErrors.swFileNotFoundError)
+
+            component = self._find_component(doc, name)
+            if component is None:
+                existing = [self._component_info(c)["name"]
+                            for c in self._iter_components(doc, True)]
+                return self._result(False,
+                    f"Component '{name}' not found. Existing: {existing}",
+                    SwErrors.swSelectionError, {"existing_components": existing})
+
+            before_path = com_get(component, "GetPathName", default=None)
+            if before_path and os.path.normcase(os.path.abspath(before_path)) \
+                    == os.path.normcase(path):
+                return self._result(False,
+                    f"Component '{name}' already references {path}",
+                    SwErrors.swInvalidInput, {"path": before_path})
+
+            self._preload_component_document(path, configuration)
+
+            doc.ClearSelection2(True)
+            found, missing = self._select_components(doc, [name])
+            if missing:
+                return self._result(False,
+                    f"Component '{name}' could not be selected",
+                    SwErrors.swSelectionError)
+
+            assembly = typed(doc, "IAssemblyDoc") or doc
+            api_error = None
+            try:
+                assembly.ReplaceComponents2(
+                    path, configuration or "", bool(all_instances),
+                    bool(configuration), bool(reattach_mates))
+            except Exception as exc:
+                api_error = str(exc)
+                logger.debug(f"ReplaceComponents2 failed: {exc}")
+
+            doc.ClearSelection2(True)
+            com_get(doc, "EditRebuild3", default=False)
+
+            # ReplaceComponents2 returns True for a replacement that silently
+            # did nothing, so the component's document is what decides.
+            replaced = [c for c in self._iter_components(doc, True)
+                        if os.path.normcase(os.path.abspath(
+                            com_get(c, "GetPathName", default="") or ""))
+                        == os.path.normcase(path)]
+            if not replaced:
+                return self._result(False,
+                    f"Component '{name}' still references "
+                    f"{before_path or 'its original document'}. The "
+                    "replacement may have been rejected as incompatible.",
+                    SwErrors.swUnknownError,
+                    {"component": name, "requested": path,
+                     "api_error": api_error})
+
+            problems = self._whats_wrong(doc)
+            info = self._component_info(replaced[0])
+            return self._result(True,
+                f"Component replaced with {os.path.basename(path)}",
+                SwErrors.swSuccess,
+                {"component": info, "previous_path": before_path,
+                 "path": path, "instances_replaced": len(replaced),
+                 "all_instances": bool(all_instances),
+                 "problems": problems})
+        except Exception as e:
+            logger.error(f"replace_component error: {e}\n{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
+    def set_component_suppression(self, name: str,
+                                  state: str = "resolved") -> Dict:
+        """
+        Suppress, resolve or lighten a component.
+
+        Args:
+            name: Component name
+            state: suppressed, lightweight, resolved or fully_resolved
+        """
+        try:
+            doc, err = self._require_assembly()
+            if err:
+                return err
+
+            key = (state or "resolved").strip().lower()
+            if key not in SUPPRESSION_STATES:
+                return self._result(False,
+                    f"Unknown state '{state}'. "
+                    f"Supported: {sorted(SUPPRESSION_STATES)}",
+                    SwErrors.swInvalidInput)
+
+            component = self._find_component(doc, name)
+            if component is None:
+                existing = [self._component_info(c)["name"]
+                            for c in self._iter_components(doc, True)]
+                return self._result(False,
+                    f"Component '{name}' not found. Existing: {existing}",
+                    SwErrors.swSelectionError, {"existing_components": existing})
+
+            before = com_get(component, "GetSuppression", default=None)
+            doc.ClearSelection2(True)
+            found, missing = self._select_components(doc, [name])
+            if missing:
+                return self._result(False,
+                    f"Component '{name}' could not be selected",
+                    SwErrors.swSelectionError)
+
+            assembly = typed(doc, "IAssemblyDoc") or doc
+            api_error = None
+            try:
+                assembly.SetComponentSuppression(SUPPRESSION_STATES[key])
+            except Exception as exc:
+                api_error = str(exc)
+                logger.debug(f"SetComponentSuppression failed: {exc}")
+
+            doc.ClearSelection2(True)
+            component = self._find_component(doc, name)
+            after = com_get(component, "GetSuppression", default=None) \
+                if component is not None else None
+
+            # Resolved and fully resolved are distinct requests that both
+            # settle on a resolved component, so either satisfies either.
+            resolved_pair = {SUPPRESSION_STATES["resolved"],
+                             SUPPRESSION_STATES["fully_resolved"]}
+            wanted = SUPPRESSION_STATES[key]
+            ok = (after == wanted or
+                  (wanted in resolved_pair and after in resolved_pair))
+            if not ok:
+                return self._result(False,
+                    f"Component '{name}' is "
+                    f"{SUPPRESSION_NAMES.get(after, after)} rather than {key}",
+                    SwErrors.swUnknownError,
+                    {"component": name, "requested": key,
+                     "state": SUPPRESSION_NAMES.get(after, after),
+                     "api_error": api_error})
+
+            com_get(doc, "EditRebuild3", default=False)
+            return self._result(True, f"Component '{name}' is now {key}",
+                SwErrors.swSuccess,
+                {"component": name, "state": SUPPRESSION_NAMES.get(after, after),
+                 "previous_state": SUPPRESSION_NAMES.get(before, before)})
+        except Exception as e:
+            logger.error(f"set_component_suppression error: {e}\n"
+                         f"{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
+    def pattern_components(self, components: List[str],
+                           pattern_type: str = "linear",
+                           count: int = 3, spacing: float = 50.0,
+                           direction_entity: str = None,
+                           direction_edge_ray: Dict = None,
+                           reverse: bool = False,
+                           count2: int = 1, spacing2: float = 50.0,
+                           direction2_entity: str = None,
+                           direction2_edge_ray: Dict = None,
+                           reverse2: bool = False,
+                           equal_spacing: bool = True,
+                           feature_name: str = None,
+                           unit: str = None) -> Dict:
+        """
+        Pattern components linearly or about an axis.
+
+        A component pattern is a feature of the assembly, so the same
+        FeatureLinearPattern5/FeatureCircularPattern5 calls used for part
+        features apply here, with the components as the seed. Selection
+        marks: direction or axis 1 (and 2), seed components 4.
+
+        Args:
+            components: Component names to pattern
+            pattern_type: linear or circular
+            count, spacing: Instances and spacing along direction 1. For a
+                circular pattern spacing is the angle in degrees, and is the
+                total angle when equal_spacing is set.
+            direction_entity: Name of the edge or axis giving the direction,
+                e.g. 'Edge1' - or the axis for a circular pattern
+            direction_edge_ray: Ray picking that edge instead, as
+                {"origin": [x, y, z], "direction": [x, y, z]}
+            count2, spacing2, direction2_*: Optional second direction,
+                linear patterns only
+            equal_spacing: Circular patterns only - spread instances evenly
+                over the total angle
+        """
+        try:
+            doc, err = self._require_assembly()
+            if err:
+                return err
+
+            key = (pattern_type or "linear").strip().lower()
+            if key not in ("linear", "circular"):
+                return self._result(False,
+                    f"Unknown pattern_type '{pattern_type}'. "
+                    "Supported: linear, circular", SwErrors.swInvalidInput)
+            if not components:
+                return self._result(False,
+                    "components is required: at least one seed component",
+                    SwErrors.swInvalidInput)
+            if not direction_entity and not direction_edge_ray:
+                return self._result(False,
+                    "A direction is required: pass direction_entity or "
+                    "direction_edge_ray", SwErrors.swInvalidInput)
+            if int(count) < 2:
+                return self._result(False, "count must be at least 2",
+                                    SwErrors.swInvalidInput)
+
+            doc.ClearSelection2(True)
+            if not self._select_direction(doc, direction_edge_ray,
+                                          direction_entity, mark=1, unit=unit):
+                return self._result(False,
+                    "Could not select the pattern direction",
+                    SwErrors.swSelectionError)
+
+            has_dir2 = (key == "linear" and count2 and int(count2) > 1
+                        and (direction2_entity or direction2_edge_ray))
+            if has_dir2:
+                self._select_direction(doc, direction2_edge_ray,
+                                       direction2_entity, mark=2, unit=unit)
+
+            found, missing = self._select_components(doc, components,
+                                                     mark=4, append=True)
+            if missing:
+                return self._result(False,
+                    f"Could not select seed component(s): {missing}",
+                    SwErrors.swSelectionError, {"missing": missing})
+
+            before = len(list(self._iter_components(doc, True)))
+            fm = typed(doc.FeatureManager, "IFeatureManager") \
+                or doc.FeatureManager
+
+            feature = None
+            api_error = None
+            try:
+                if key == "linear":
+                    feature = fm.FeatureLinearPattern5(
+                        int(count), self._units.to_meters(spacing, unit),
+                        int(count2) if has_dir2 else 1,
+                        self._units.to_meters(spacing2, unit),
+                        bool(reverse), bool(reverse2), "", "",
+                        False, False, False, False, False, False,
+                        False, False, False, False, 0.0, 0.0, False, False)
+                else:
+                    feature = fm.FeatureCircularPattern5(
+                        int(count), math.radians(float(spacing)),
+                        bool(reverse), "", False, bool(equal_spacing),
+                        False, False, False, False, 1, 0.0, "", False)
+            except Exception as exc:
+                api_error = str(exc)
+                logger.debug(f"component pattern failed: {exc}")
+
+            doc.ClearSelection2(True)
+            com_get(doc, "EditRebuild3", default=False)
+            after = len(list(self._iter_components(doc, True)))
+
+            if feature is None or after <= before:
+                return self._result(False,
+                    f"The {key} component pattern produced no instances. The "
+                    "direction entity may be unusable, or the spacing may "
+                    "place every instance on the seed.",
+                    SwErrors.swFeatureError,
+                    {"pattern_type": key, "api_error": api_error,
+                     "component_count": after})
+
+            name = com_get(feature, "Name", default=None)
+            if feature_name:
+                renamed, rename_error = self._rename_feature_safe(
+                    doc, feature, feature_name)
+                if rename_error is None:
+                    name = renamed
+
+            return self._result(True,
+                f"{key} component pattern created with "
+                f"{after - before} new instance(s)",
+                SwErrors.swSuccess,
+                {"feature": name, "pattern_type": key,
+                 "seed_components": components,
+                 "instances_added": after - before,
+                 "component_count": after,
+                 "problems": self._whats_wrong(doc)})
+        except Exception as e:
+            logger.error(f"pattern_components error: {e}\n{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
+    # ========================================================================
+    # Exploded views
+    # ========================================================================
+
+    def _exploded_view_names(self, doc, configuration=None) -> List[str]:
+        """Exploded view names of a configuration, or of the active one."""
+        assembly = typed(doc, "IAssemblyDoc") or doc
+        if configuration is None:
+            configuration = com_get(
+                com_get(doc, "GetActiveConfiguration", default=None),
+                "Name", default="") or ""
+        names = None
+        try:
+            names = assembly.GetExplodedViewNames2(configuration)
+        except Exception as exc:
+            logger.debug(f"GetExplodedViewNames2 failed: {exc}")
+            names = com_get(doc, "GetExplodedViewNames", default=None)
+        return [n for n in (names or []) if n]
+
+    def explode_assembly(self, configuration: str = None) -> Dict:
+        """
+        Build an exploded view of the assembly automatically.
+
+        AutoExplode spaces the components along the axis it judges best. It
+        needs components that are mated rather than fixed in place, and it
+        returns nothing to say whether it produced a view, so the
+        configuration's exploded view list is what decides.
+
+        Args:
+            configuration: Configuration to explode; the active one when
+                omitted
+        """
+        try:
+            doc, err = self._require_assembly()
+            if err:
+                return err
+
+            before = self._exploded_view_names(doc, configuration)
+            assembly = typed(doc, "IAssemblyDoc") or doc
+            api_error = None
+            try:
+                assembly.AutoExplode()
+            except Exception as exc:
+                api_error = str(exc)
+                logger.debug(f"AutoExplode failed: {exc}")
+
+            after = self._exploded_view_names(doc, configuration)
+            created = [n for n in after if n not in before]
+            if not created:
+                return self._result(False,
+                    "No exploded view was created. The assembly needs at "
+                    "least two components, and a fully fixed assembly cannot "
+                    "be exploded automatically.",
+                    SwErrors.swFeatureError,
+                    {"api_error": api_error, "exploded_views": after})
+
+            return self._result(True,
+                f"Exploded view '{created[-1]}' created", SwErrors.swSuccess,
+                {"exploded_view": created[-1], "exploded_views": after,
+                 "configuration": configuration})
+        except Exception as e:
+            logger.error(f"explode_assembly error: {e}\n{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
+    def show_exploded(self, show: bool = True, name: str = None) -> Dict:
+        """
+        Expand or collapse an exploded view.
+
+        Args:
+            show: True explodes, False collapses
+            name: Exploded view to act on; the configuration's only one when
+                omitted
+        """
+        try:
+            doc, err = self._require_assembly()
+            if err:
+                return err
+
+            names = self._exploded_view_names(doc)
+            if not names:
+                return self._result(False,
+                    "The assembly has no exploded view. Create one with "
+                    "explode_assembly first.", SwErrors.swSelectionError)
+            if name and name not in names:
+                return self._result(False,
+                    f"Exploded view '{name}' not found. Existing: {names}",
+                    SwErrors.swSelectionError, {"exploded_views": names})
+
+            target = name or names[0]
+            assembly = typed(doc, "IAssemblyDoc") or doc
+            api_error = None
+            try:
+                assembly.ShowExploded2(bool(show), target)
+            except Exception as exc:
+                api_error = str(exc)
+                logger.debug(f"ShowExploded2 failed: {exc}")
+                try:
+                    assembly.ShowExploded(bool(show))
+                except Exception as fallback:
+                    logger.debug(f"ShowExploded failed: {fallback}")
+
+            state = com_get(doc, "IsExploded", default=None)
+            if state is not None and bool(state) != bool(show):
+                return self._result(False,
+                    f"Exploded view '{target}' did not "
+                    f"{'explode' if show else 'collapse'}",
+                    SwErrors.swUnknownError,
+                    {"exploded_view": target, "exploded": bool(state),
+                     "api_error": api_error})
+
+            return self._result(True,
+                f"Exploded view '{target}' "
+                f"{'exploded' if show else 'collapsed'}",
+                SwErrors.swSuccess,
+                {"exploded_view": target, "exploded": bool(show),
+                 "exploded_views": names})
+        except Exception as e:
+            logger.error(f"show_exploded error: {e}\n{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
+    def list_exploded_views(self, configuration: str = None) -> Dict:
+        """List the exploded views of a configuration."""
+        try:
+            doc, err = self._require_assembly()
+            if err:
+                return err
+
+            names = self._exploded_view_names(doc, configuration)
+            return self._result(True, f"{len(names)} exploded view(s)",
+                SwErrors.swSuccess,
+                {"exploded_views": names,
+                 "exploded": bool(com_get(doc, "IsExploded", default=False)),
+                 "configuration": configuration})
+        except Exception as e:
+            logger.error(f"list_exploded_views error: {e}\n"
                          f"{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swUnknownError)

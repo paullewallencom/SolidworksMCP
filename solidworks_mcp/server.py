@@ -1532,6 +1532,85 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 arguments.get("configuration"), arguments.get("template"),
                 arguments.get("detailed_cut_list", False),
                 arguments.get("unit"))
+        elif name == "add_drawing_dimension":
+            result = sw_automation.add_drawing_dimension(
+                arguments.get("entities"), arguments.get("x"),
+                arguments.get("y"),
+                arguments.get("dimension_type", "smart"),
+                arguments.get("view_name"), arguments.get("unit"))
+
+        elif name == "insert_drawing_note":
+            result = sw_automation.insert_drawing_note(
+                arguments.get("text"), arguments.get("x"),
+                arguments.get("y"), arguments.get("leader_point"),
+                arguments.get("leader_select_type", "EDGE"),
+                arguments.get("view_name"), arguments.get("unit"))
+
+        elif name == "insert_balloons":
+            result = sw_automation.insert_balloons(
+                arguments.get("view_name"),
+                arguments.get("layout", "square"),
+                arguments.get("style", "circular"),
+                arguments.get("size", "2_chars"),
+                arguments.get("upper_text_content", "item_number"),
+                arguments.get("upper_text"),
+                arguments.get("lower_text_content"),
+                arguments.get("lower_text"),
+                arguments.get("ignore_multiple", False))
+
+        elif name == "insert_center_marks":
+            result = sw_automation.insert_center_marks(
+                arguments.get("points"), arguments.get("view_name"),
+                arguments.get("style", "single"),
+                arguments.get("propagate", True), arguments.get("unit"))
+
+        elif name == "list_drawing_annotations":
+            result = sw_automation.list_drawing_annotations(
+                arguments.get("view_name"), arguments.get("annotation_type"))
+
+        elif name == "delete_component":
+            result = sw_automation.delete_component(
+                arguments.get("name"),
+                arguments.get("delete_children", False))
+
+        elif name == "replace_component":
+            result = sw_automation.replace_component(
+                arguments.get("name"), arguments.get("path"),
+                arguments.get("configuration"),
+                arguments.get("all_instances", False),
+                arguments.get("reattach_mates", True))
+
+        elif name == "set_component_suppression":
+            result = sw_automation.set_component_suppression(
+                arguments.get("name"), arguments.get("state", "resolved"))
+
+        elif name == "pattern_components":
+            result = sw_automation.pattern_components(
+                arguments.get("components"),
+                arguments.get("pattern_type", "linear"),
+                arguments.get("count", 3), arguments.get("spacing", 50.0),
+                arguments.get("direction_entity"),
+                arguments.get("direction_edge_ray"),
+                arguments.get("reverse", False),
+                arguments.get("count2", 1), arguments.get("spacing2", 50.0),
+                arguments.get("direction2_entity"),
+                arguments.get("direction2_edge_ray"),
+                arguments.get("reverse2", False),
+                arguments.get("equal_spacing", True),
+                arguments.get("feature_name"), arguments.get("unit"))
+
+        elif name == "explode_assembly":
+            result = sw_automation.explode_assembly(
+                arguments.get("configuration"))
+
+        elif name == "show_exploded":
+            result = sw_automation.show_exploded(
+                arguments.get("show", True), arguments.get("name"))
+
+        elif name == "list_exploded_views":
+            result = sw_automation.list_exploded_views(
+                arguments.get("configuration"))
+
         # -------------------- Ray probing --------------------
         elif name == "probe_ray":
             result = sw_automation.probe_ray(

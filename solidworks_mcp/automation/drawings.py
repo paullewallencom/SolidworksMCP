@@ -24,7 +24,7 @@ import traceback
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..constants import SwErrors, SwDocumentTypes
-from .com_utils import com_get, typed
+from .com_utils import com_get, select_by_id2, typed
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +74,54 @@ ANNOTATION_TYPES = {
     "toleranced_dimensions": 16777216,
     "center_of_mass": 33554432,
 }
+
+# IModelDoc2 dimension methods. AddDimension2 is the smart dimension: it
+# infers the type from what is selected, which is what a person gets by
+# dragging with the dimension tool. The rest force a specific type.
+DIMENSION_METHODS = {
+    "smart": "AddDimension2",
+    "horizontal": "AddHorizontalDimension2",
+    "vertical": "AddVerticalDimension2",
+    "radial": "AddRadialDimension2",
+    "diameter": "AddDiameterDimension2",
+}
+
+# swDetailingBalloonLayout_e. Right is 5 and Left is 6, not the other way
+# round - the pairs are not in the order the names suggest.
+BALLOON_LAYOUTS = {
+    "square": 1, "circle": 2, "top": 3, "bottom": 4, "right": 5, "left": 6,
+}
+
+# swBalloonStyle_e
+BALLOON_STYLES = {
+    "none": 0, "circular": 1, "triangle": 2, "hexagon": 3, "box": 4,
+    "diamond": 5, "pentagon": 6, "split_circle": 7, "flag_pentagon": 8,
+    "flag_triangle": 9, "underline": 10, "square": 11, "inspection": 13,
+}
+
+# swBalloonFit_e
+BALLOON_SIZES = {
+    "tightest": 0, "1_char": 1, "2_chars": 2, "3_chars": 3, "4_chars": 4,
+    "5_chars": 5, "user_defined": 6,
+}
+
+# swBalloonTextContent_e
+BALLOON_TEXT_CONTENT = {
+    "custom": 0, "item_number": 1, "quantity": 2, "custom_properties": 3,
+    "component_reference": 4, "part_number": 6, "file_name": 7,
+}
+
+# swCenterMarkStyle_e
+CENTER_MARK_STYLES = {
+    "single": 2, "linear_group": 3, "circular_group": 4,
+}
+
+# swAnnotationType_e, for reading annotations back
+ANNOTATION_TYPE_CODES = {
+    "datum_tag": 2, "display_dimension": 4, "note": 6, "surface_finish": 7,
+    "gtol": 8, "center_mark": 13,
+}
+ANNOTATION_TYPE_NAMES = {v: k for k, v in ANNOTATION_TYPE_CODES.items()}
 
 # swDetailViewStyle_e
 DETAIL_STYLES = {
@@ -974,4 +1022,470 @@ class DrawingOperations:
                                   else None)})
         except Exception as e:
             logger.error(f"insert_bom_table error: {e}\n{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+    # ========================================================================
+    # Annotations
+    # ========================================================================
+
+    def _select_sheet_point(self, doc, point, select_type, mark=0,
+                            append=False, unit=None) -> bool:
+        """
+        Select whatever lies under a sheet coordinate.
+
+        Drawing geometry has no stable name to select by - an edge in a view
+        belongs to the model, not the drawing - so annotations are anchored
+        the way a person anchors them: by pointing at the sheet.
+        """
+        try:
+            x = self._units.to_meters(float(point[0]), unit)
+            y = self._units.to_meters(float(point[1]), unit)
+        except (TypeError, ValueError, IndexError):
+            return False
+        return bool(select_by_id2(doc, "", select_type or "EDGE", x, y, 0.0,
+                                  bool(append), int(mark)))
+
+    def _view_annotation_count(self, view) -> int:
+        """Annotation count of one view, 0 when the view cannot report it."""
+        count = com_get(view, "GetAnnotationCount", default=None)
+        try:
+            return int(count)
+        except (TypeError, ValueError):
+            return 0
+
+    def _sheet_annotation_count(self, doc) -> int:
+        """Annotations across every view of the current sheet."""
+        return sum(self._view_annotation_count(v)
+                   for v in self._iter_views(doc, current_sheet_only=True))
+
+    def _annotation_info(self, annotation) -> Dict:
+        """Serializable snapshot of one annotation."""
+        position = com_get(annotation, "GetPosition", default=None)
+        type_code = com_get(annotation, "GetType", default=None)
+        info = {
+            "name": com_get(annotation, "GetName", default=None),
+            "type": ANNOTATION_TYPE_NAMES.get(type_code, type_code),
+            "type_code": type_code,
+            "position": [float(v) for v in position] if position else None,
+        }
+        specific = com_get(annotation, "GetSpecificAnnotation", default=None)
+        if specific is not None:
+            text = com_get(specific, "GetText", default=None)
+            if text:
+                info["text"] = text
+            dimension = com_get(specific, "GetDimension", default=None)
+            if dimension is not None:
+                info["value"] = com_get(dimension, "GetSystemValue2", "",
+                                        default=None)
+                info["dimension"] = com_get(dimension, "FullName",
+                                            default=None)
+        return info
+
+    def add_drawing_dimension(self, entities: List[Dict], x: float, y: float,
+                              dimension_type: str = "smart",
+                              view_name: str = None, unit: str = None) -> Dict:
+        """
+        Add a dimension to a drawing view by pointing at the geometry.
+
+        insert_model_annotations only imports dimensions the model already
+        carries. When it imports nothing - the usual case for a model whose
+        dimensions were never marked for drawing - this is the way to
+        dimension the drawing directly.
+
+        Args:
+            entities: Geometry to dimension, as [{"point": [x, y],
+                "select_type": "EDGE"}]. Points are sheet coordinates in user
+                units; select_type defaults to EDGE and also accepts VERTEX,
+                SKETCHSEGMENT or SKETCHPOINT. One entity dimensions itself
+                (a length, a diameter); two dimension the distance between
+                them.
+            x, y: Where to place the dimension, sheet coordinates
+            dimension_type: smart, horizontal, vertical, radial or diameter.
+                'smart' lets SolidWorks infer the type from the selection.
+            view_name: View to dimension; the current selection's view when
+                omitted
+        """
+        try:
+            doc, err = self._require_drawing()
+            if err:
+                return err
+
+            key = (dimension_type or "smart").strip().lower()
+            if key not in DIMENSION_METHODS:
+                return self._result(False,
+                    f"Unknown dimension_type '{dimension_type}'. "
+                    f"Supported: {sorted(DIMENSION_METHODS)}",
+                    SwErrors.swInvalidInput)
+            if not entities:
+                return self._result(False,
+                    "entities is required: at least one point to dimension",
+                    SwErrors.swInvalidInput)
+
+            if view_name:
+                view = self._find_view(doc, view_name)
+                if view is None:
+                    existing = self._sheet_view_names(doc)
+                    return self._result(False,
+                        f"View '{view_name}' not found. Existing: {existing}",
+                        SwErrors.swSelectionError,
+                        {"existing_views": existing})
+                com_get(doc, "ActivateView", view_name, default=False)
+
+            doc.ClearSelection2(True)
+            selected = 0
+            for index, entity in enumerate(entities):
+                if isinstance(entity, (list, tuple)):
+                    entity = {"point": entity}
+                point = entity.get("point")
+                if self._select_sheet_point(doc, point,
+                                            entity.get("select_type", "EDGE"),
+                                            append=index > 0, unit=unit):
+                    selected += 1
+            if selected != len(entities):
+                return self._result(False,
+                    f"Only {selected} of {len(entities)} entities could be "
+                    "selected. The points must land on drawing geometry.",
+                    SwErrors.swSelectionError,
+                    {"selected": selected, "requested": len(entities)})
+
+            before = self._sheet_annotation_count(doc)
+            x_m = self._units.to_meters(float(x), unit)
+            y_m = self._units.to_meters(float(y), unit)
+
+            api_error = None
+            try:
+                com_get(doc, DIMENSION_METHODS[key], x_m, y_m, 0.0,
+                        default=None)
+            except Exception as exc:
+                api_error = str(exc)
+                logger.debug(f"{DIMENSION_METHODS[key]} failed: {exc}")
+
+            after = self._sheet_annotation_count(doc)
+            if after <= before:
+                return self._result(False,
+                    f"No {key} dimension was created. The selected geometry "
+                    "may not support this dimension type.",
+                    SwErrors.swFeatureError,
+                    {"dimension_type": key, "api_error": api_error,
+                     "annotation_count": after})
+
+            return self._result(True, f"{key} dimension added",
+                SwErrors.swSuccess,
+                {"dimension_type": key, "entity_count": len(entities),
+                 "annotation_count": after,
+                 "added": after - before})
+        except Exception as e:
+            logger.error(f"add_drawing_dimension error: {e}\n"
+                         f"{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
+    def insert_drawing_note(self, text: str, x: float, y: float,
+                            leader_point: List[float] = None,
+                            leader_select_type: str = "EDGE",
+                            view_name: str = None, unit: str = None) -> Dict:
+        """
+        Place a text note on the current sheet.
+
+        Args:
+            text: Note text
+            x, y: Note position, sheet coordinates in user units
+            leader_point: Optional [x, y] on the sheet for the leader to
+                attach to; without it the note is free-standing
+            leader_select_type: What the leader attaches to at that point
+            view_name: View to own the note; the sheet owns it when omitted
+        """
+        try:
+            doc, err = self._require_drawing()
+            if err:
+                return err
+            if not text:
+                return self._result(False, "text is required",
+                                    SwErrors.swInvalidInput)
+
+            if view_name:
+                if self._find_view(doc, view_name) is None:
+                    existing = self._sheet_view_names(doc)
+                    return self._result(False,
+                        f"View '{view_name}' not found. Existing: {existing}",
+                        SwErrors.swSelectionError,
+                        {"existing_views": existing})
+                com_get(doc, "ActivateView", view_name, default=False)
+
+            doc.ClearSelection2(True)
+            attached = False
+            if leader_point:
+                attached = self._select_sheet_point(
+                    doc, leader_point, leader_select_type, unit=unit)
+                if not attached:
+                    return self._result(False,
+                        "The leader point does not land on drawing geometry",
+                        SwErrors.swSelectionError)
+
+            api_error = None
+            note = None
+            try:
+                note = com_get(doc, "InsertNote", text, default=None)
+            except Exception as exc:
+                api_error = str(exc)
+                logger.debug(f"InsertNote failed: {exc}")
+
+            if note is None:
+                return self._result(False,
+                    "The note was not created", SwErrors.swFeatureError,
+                    {"api_error": api_error})
+
+            x_m = self._units.to_meters(float(x), unit)
+            y_m = self._units.to_meters(float(y), unit)
+            annotation = com_get(note, "GetAnnotation", default=None)
+            positioned = False
+            if annotation is not None:
+                positioned = bool(com_get(annotation, "SetPosition",
+                                          x_m, y_m, 0.0, default=False))
+
+            written = com_get(note, "GetText", default=None)
+            if written is not None and written != text:
+                return self._result(False,
+                    f"The note holds '{written}' rather than the requested "
+                    "text", SwErrors.swUnknownError, {"text": written})
+
+            com_get(doc, "EditRebuild3", default=False)
+            return self._result(True, "Note inserted", SwErrors.swSuccess,
+                {"text": written if written is not None else text,
+                 "positioned": positioned, "has_leader": attached,
+                 "view": view_name})
+        except Exception as e:
+            logger.error(f"insert_drawing_note error: {e}\n"
+                         f"{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
+    def insert_balloons(self, view_name: str = None, layout: str = "square",
+                        style: str = "circular", size: str = "2_chars",
+                        upper_text_content: str = "item_number",
+                        upper_text: str = None,
+                        lower_text_content: str = None,
+                        lower_text: str = None,
+                        ignore_multiple: bool = False) -> Dict:
+        """
+        Balloon every component in a drawing view.
+
+        Args:
+            view_name: View to balloon; the first view on the sheet when
+                omitted
+            layout: square, circle, top, bottom, left or right
+            style: Balloon shape - circular, triangle, hexagon, box, diamond,
+                pentagon, split_circle, underline, square, none, inspection
+            size: tightest, 1_char .. 5_chars, or user_defined
+            upper_text_content, lower_text_content: item_number, quantity,
+                custom, file_name, part_number, component_reference
+            upper_text, lower_text: Text used when the content is 'custom'
+            ignore_multiple: Balloon only one instance of a repeated
+                component
+        """
+        try:
+            doc, err = self._require_drawing()
+            if err:
+                return err
+
+            for name, table, value in (
+                    ("layout", BALLOON_LAYOUTS, layout),
+                    ("style", BALLOON_STYLES, style),
+                    ("size", BALLOON_SIZES, size)):
+                if (value or "").strip().lower() not in table:
+                    return self._result(False,
+                        f"Unknown {name} '{value}'. "
+                        f"Supported: {sorted(table)}", SwErrors.swInvalidInput)
+            for name, value in (("upper_text_content", upper_text_content),
+                                ("lower_text_content", lower_text_content)):
+                if value and value.strip().lower() not in BALLOON_TEXT_CONTENT:
+                    return self._result(False,
+                        f"Unknown {name} '{value}'. "
+                        f"Supported: {sorted(BALLOON_TEXT_CONTENT)}",
+                        SwErrors.swInvalidInput)
+
+            views = self._iter_views(doc, current_sheet_only=True)
+            view = (self._find_view(doc, view_name) if view_name
+                    else (views[0] if views else None))
+            if view is None:
+                existing = self._sheet_view_names(doc)
+                return self._result(False,
+                    f"No view to balloon. Existing views: {existing}",
+                    SwErrors.swSelectionError, {"existing_views": existing})
+
+            resolved = com_get(view, "Name", default=view_name)
+            com_get(doc, "ActivateView", resolved, default=False)
+            before = self._view_annotation_count(view)
+
+            upper_code = BALLOON_TEXT_CONTENT[
+                (upper_text_content or "item_number").strip().lower()]
+            lower_code = BALLOON_TEXT_CONTENT[
+                (lower_text_content or "custom").strip().lower()]
+
+            drawing = typed(doc, "IDrawingDoc") or doc
+            api_error = None
+            try:
+                drawing.AutoBalloon3(
+                    BALLOON_LAYOUTS[layout.strip().lower()],
+                    bool(ignore_multiple),
+                    BALLOON_STYLES[style.strip().lower()],
+                    BALLOON_SIZES[size.strip().lower()],
+                    upper_code, upper_text or "",
+                    lower_code, lower_text or "", "")
+            except Exception as exc:
+                api_error = str(exc)
+                logger.debug(f"AutoBalloon3 failed: {exc}")
+
+            after = self._view_annotation_count(view)
+            if after <= before:
+                return self._result(False,
+                    f"No balloon was placed on '{resolved}'. The view must "
+                    "show an assembly with resolved components.",
+                    SwErrors.swFeatureError,
+                    {"view": resolved, "api_error": api_error,
+                     "annotation_count": after})
+
+            return self._result(True,
+                f"{after - before} balloon(s) placed on '{resolved}'",
+                SwErrors.swSuccess,
+                {"view": resolved, "balloon_count": after - before,
+                 "annotation_count": after, "layout": layout,
+                 "style": style})
+        except Exception as e:
+            logger.error(f"insert_balloons error: {e}\n"
+                         f"{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
+    def insert_center_marks(self, points: List[List[float]],
+                            view_name: str = None, style: str = "single",
+                            propagate: bool = True,
+                            unit: str = None) -> Dict:
+        """
+        Put center marks on circular edges picked by sheet coordinate.
+
+        Args:
+            points: [[x, y], ...] sheet coordinates landing on the circular
+                edges to mark, in user units
+            view_name: View that owns the edges
+            style: single, linear_group or circular_group
+            propagate: Also mark the other circles of the same pattern
+        """
+        try:
+            doc, err = self._require_drawing()
+            if err:
+                return err
+
+            key = (style or "single").strip().lower()
+            if key not in CENTER_MARK_STYLES:
+                return self._result(False,
+                    f"Unknown style '{style}'. "
+                    f"Supported: {sorted(CENTER_MARK_STYLES)}",
+                    SwErrors.swInvalidInput)
+            if not points:
+                return self._result(False,
+                    "points is required: at least one circular edge to mark",
+                    SwErrors.swInvalidInput)
+
+            if view_name:
+                if self._find_view(doc, view_name) is None:
+                    existing = self._sheet_view_names(doc)
+                    return self._result(False,
+                        f"View '{view_name}' not found. Existing: {existing}",
+                        SwErrors.swSelectionError,
+                        {"existing_views": existing})
+                com_get(doc, "ActivateView", view_name, default=False)
+
+            doc.ClearSelection2(True)
+            selected = 0
+            for index, point in enumerate(points):
+                if self._select_sheet_point(doc, point, "EDGE",
+                                            append=index > 0, unit=unit):
+                    selected += 1
+            if selected == 0:
+                return self._result(False,
+                    "None of the points land on a drawing edge",
+                    SwErrors.swSelectionError)
+
+            before = self._sheet_annotation_count(doc)
+            drawing = typed(doc, "IDrawingDoc") or doc
+            api_error = None
+            try:
+                drawing.InsertCenterMark2(CENTER_MARK_STYLES[key],
+                                          bool(propagate))
+            except Exception as exc:
+                api_error = str(exc)
+                logger.debug(f"InsertCenterMark2 failed: {exc}")
+
+            after = self._sheet_annotation_count(doc)
+            if after <= before:
+                return self._result(False,
+                    "No center mark was placed. The selected edges must be "
+                    "circular or arc edges.", SwErrors.swFeatureError,
+                    {"selected": selected, "api_error": api_error})
+
+            return self._result(True, f"{after - before} center mark(s) placed",
+                SwErrors.swSuccess,
+                {"center_mark_count": after - before, "selected": selected,
+                 "style": key, "annotation_count": after})
+        except Exception as e:
+            logger.error(f"insert_center_marks error: {e}\n"
+                         f"{traceback.format_exc()}")
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
+    def list_drawing_annotations(self, view_name: str = None,
+                                 annotation_type: str = None) -> Dict:
+        """
+        List the annotations of the drawing, grouped by view.
+
+        Args:
+            view_name: Only this view; every view on the current sheet when
+                omitted
+            annotation_type: Only this kind - note, display_dimension,
+                center_mark, datum_tag, surface_finish, gtol
+        """
+        try:
+            doc, err = self._require_drawing()
+            if err:
+                return err
+
+            wanted = None
+            if annotation_type:
+                key = annotation_type.strip().lower()
+                if key not in ANNOTATION_TYPE_CODES:
+                    return self._result(False,
+                        f"Unknown annotation_type '{annotation_type}'. "
+                        f"Supported: {sorted(ANNOTATION_TYPE_CODES)}",
+                        SwErrors.swInvalidInput)
+                wanted = ANNOTATION_TYPE_CODES[key]
+
+            if view_name:
+                view = self._find_view(doc, view_name)
+                if view is None:
+                    existing = self._sheet_view_names(doc)
+                    return self._result(False,
+                        f"View '{view_name}' not found. Existing: {existing}",
+                        SwErrors.swSelectionError,
+                        {"existing_views": existing})
+                views = [view]
+            else:
+                views = self._iter_views(doc, current_sheet_only=True)
+
+            by_view = []
+            total = 0
+            for view in views:
+                annotations = com_get(view, "GetAnnotations", default=None)
+                items = []
+                for annotation in (annotations or []):
+                    info = self._annotation_info(annotation)
+                    if wanted is not None and info["type_code"] != wanted:
+                        continue
+                    items.append(info)
+                total += len(items)
+                by_view.append({"view": com_get(view, "Name", default=None),
+                                "annotations": items})
+
+            return self._result(True, f"{total} annotation(s)",
+                SwErrors.swSuccess,
+                {"views": by_view, "total": total,
+                 "annotation_type": annotation_type})
+        except Exception as e:
+            logger.error(f"list_drawing_annotations error: {e}\n"
+                         f"{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swUnknownError)

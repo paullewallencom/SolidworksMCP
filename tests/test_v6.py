@@ -5921,5 +5921,704 @@ class SchemaPackageTests(unittest.TestCase):
                               f"{tool.name}.{required}")
 
 
+
+# ============================================================================
+# Drawing annotations
+# ============================================================================
+
+class FakeAnnotation:
+    def __init__(self, name, type_code, specific=None, position=(0.1, 0.1, 0.0)):
+        self.name = name
+        self.type_code = type_code
+        self.specific = specific
+        self.position = list(position)
+
+    def GetName(self):
+        return self.name
+
+    def GetType(self):
+        return self.type_code
+
+    def GetPosition(self):
+        return tuple(self.position)
+
+    def GetSpecificAnnotation(self):
+        return self.specific
+
+    def SetPosition(self, x, y, z):
+        self.position = [x, y, z]
+        return True
+
+
+class FakeNote:
+    def __init__(self, text):
+        self.text = text
+        self.annotation = FakeAnnotation("Note1", 6, specific=self)
+
+    def GetText(self):
+        return self.text
+
+    def GetAnnotation(self):
+        return self.annotation
+
+
+class AnnotatedView(FakeDrawingView):
+    """A drawing view that reports and grows an annotation list."""
+
+    def __init__(self, name, annotations=None, **kwargs):
+        super().__init__(name, **kwargs)
+        self.annotations = list(annotations or [])
+
+    def GetAnnotationCount(self):
+        return len(self.annotations)
+
+    def GetAnnotations(self):
+        return list(self.annotations)
+
+
+class AnnotatingDrawingDoc(FakeDrawingDoc):
+    """
+    A drawing whose annotation calls actually add to the active view.
+
+    The verification in DrawingOperations is a count delta, so the fake has
+    to grow the view for the success path to be exercised at all.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.note_text = None
+
+    def _grow(self, type_code, count=1):
+        views = self.views.get(self.active_sheet) or []
+        if not views or not hasattr(views[0], "annotations"):
+            return 0
+        for index in range(count):
+            views[0].annotations.append(
+                FakeAnnotation("Ann%d" % index, type_code))
+        return count
+
+    def AddDimension2(self, x, y, z):
+        self.calls.append(("AddDimension2", x, y, z))
+        if "AddDimension2" in self.fail:
+            return None
+        self._grow(4)
+        return object()
+
+    def AddHorizontalDimension2(self, x, y, z):
+        self.calls.append(("AddHorizontalDimension2", x, y, z))
+        self._grow(4)
+        return object()
+
+    def AddDiameterDimension2(self, x, y, z):
+        self.calls.append(("AddDiameterDimension2", x, y, z))
+        self._grow(4)
+        return object()
+
+    def InsertNote(self, text):
+        self.calls.append(("InsertNote", text))
+        if "InsertNote" in self.fail:
+            return None
+        self.note_text = text
+        return FakeNote(text)
+
+    def AutoBalloon3(self, *args):
+        self.calls.append(("AutoBalloon3",) + args)
+        if "AutoBalloon3" in self.fail:
+            return None
+        self._grow(6, count=3)
+        return True
+
+    def InsertCenterMark2(self, style, propagate):
+        self.calls.append(("InsertCenterMark2", style, propagate))
+        if "InsertCenterMark2" in self.fail:
+            return None
+        self._grow(13, count=2)
+        return True
+
+
+class SelectingExtension(FakeExtension):
+    """Records the sheet points that were picked, and can refuse them."""
+
+    def __init__(self):
+        super().__init__()
+        self.picks = []
+        self.refuse = False
+
+    def SelectByID2(self, name, sel_type, x, y, z, append, mark, callout,
+                    options):
+        self.picks.append({"name": name, "type": sel_type, "x": x, "y": y,
+                           "append": append, "mark": mark})
+        return not self.refuse
+
+
+class DrawingAnnotationTests(unittest.TestCase):
+    def _doc(self, annotations=None):
+        view = AnnotatedView("Drawing View1", annotations=annotations)
+        doc = AnnotatingDrawingDoc(views={"Sheet1": [view]})
+        doc.Extension = SelectingExtension()
+        return doc
+
+    def _automation(self, doc=None):
+        return FakeDrawingAutomation(doc if doc is not None else self._doc())
+
+    # --- dimensions ------------------------------------------------------
+    def test_dimension_rejects_an_unknown_type(self):
+        result = self._automation().add_drawing_dimension(
+            [{"point": [10, 10]}], 50, 50, dimension_type="ordinate")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown dimension_type", result["message"])
+
+    def test_dimension_requires_at_least_one_entity(self):
+        result = self._automation().add_drawing_dimension([], 50, 50)
+        self.assertFalse(result["success"])
+        self.assertIn("entities is required", result["message"])
+
+    def test_dimension_selects_every_point_in_meters(self):
+        doc = self._doc()
+        result = self._automation(doc).add_drawing_dimension(
+            [{"point": [10, 20]}, {"point": [90, 20], "select_type": "VERTEX"}],
+            50, 60, unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        picks = doc.Extension.picks
+        self.assertEqual(len(picks), 2)
+        self.assertAlmostEqual(picks[0]["x"], 0.01)
+        self.assertAlmostEqual(picks[0]["y"], 0.02)
+        self.assertFalse(picks[0]["append"])
+        self.assertEqual(picks[0]["type"], "EDGE")
+        self.assertEqual(picks[1]["type"], "VERTEX")
+        self.assertTrue(picks[1]["append"])
+        call = [c for c in doc.calls if c[0] == "AddDimension2"][0]
+        self.assertAlmostEqual(call[1], 0.05)
+        self.assertAlmostEqual(call[2], 0.06)
+
+    def test_dimension_type_picks_the_matching_api_call(self):
+        doc = self._doc()
+        self._automation(doc).add_drawing_dimension(
+            [{"point": [10, 10]}], 50, 50, dimension_type="diameter")
+        self.assertTrue(any(c[0] == "AddDiameterDimension2" for c in doc.calls))
+
+    def test_dimension_accepts_a_bare_point_pair(self):
+        doc = self._doc()
+        result = self._automation(doc).add_drawing_dimension(
+            [[10, 20]], 50, 50, unit="mm")
+        self.assertTrue(result["success"], result["message"])
+        self.assertAlmostEqual(doc.Extension.picks[0]["y"], 0.02)
+
+    def test_dimension_fails_when_a_point_misses_the_geometry(self):
+        doc = self._doc()
+        doc.Extension.refuse = True
+        result = self._automation(doc).add_drawing_dimension(
+            [{"point": [10, 10]}], 50, 50)
+        self.assertFalse(result["success"])
+        self.assertIn("Only 0 of 1 entities", result["message"])
+
+    def test_dimension_fails_when_the_annotation_count_does_not_grow(self):
+        doc = self._doc()
+        doc.fail.add("AddDimension2")
+        result = self._automation(doc).add_drawing_dimension(
+            [{"point": [10, 10]}], 50, 50)
+        self.assertFalse(result["success"])
+        self.assertIn("No smart dimension was created", result["message"])
+
+    def test_dimension_rejects_an_unknown_view(self):
+        result = self._automation().add_drawing_dimension(
+            [{"point": [10, 10]}], 50, 50, view_name="Drawing View9")
+        self.assertFalse(result["success"])
+        self.assertIn("not found", result["message"])
+
+    # --- notes -----------------------------------------------------------
+    def test_note_requires_text(self):
+        result = self._automation().insert_drawing_note("", 10, 10)
+        self.assertFalse(result["success"])
+        self.assertIn("text is required", result["message"])
+
+    def test_note_is_placed_and_positioned(self):
+        result = self._automation().insert_drawing_note(
+            "MATERIAL: AL 6061", 120, 40, unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        self.assertTrue(result["data"]["positioned"])
+        self.assertFalse(result["data"]["has_leader"])
+        self.assertEqual(result["data"]["text"], "MATERIAL: AL 6061")
+
+    def test_note_with_a_leader_selects_the_attachment_point(self):
+        doc = self._doc()
+        result = self._automation(doc).insert_drawing_note(
+            "Deburr", 120, 40, leader_point=[30, 30], unit="mm")
+        self.assertTrue(result["success"], result["message"])
+        self.assertTrue(result["data"]["has_leader"])
+        self.assertAlmostEqual(doc.Extension.picks[0]["x"], 0.03)
+
+    def test_note_leader_that_misses_geometry_is_rejected(self):
+        doc = self._doc()
+        doc.Extension.refuse = True
+        result = self._automation(doc).insert_drawing_note(
+            "Deburr", 120, 40, leader_point=[30, 30])
+        self.assertFalse(result["success"])
+        self.assertIn("leader point", result["message"])
+
+    def test_note_failure_is_reported(self):
+        doc = self._doc()
+        doc.fail.add("InsertNote")
+        result = self._automation(doc).insert_drawing_note("x", 10, 10)
+        self.assertFalse(result["success"])
+        self.assertIn("note was not created", result["message"])
+
+    # --- balloons --------------------------------------------------------
+    def test_balloons_reject_unknown_options(self):
+        automation = self._automation()
+        for kwargs, expected in (({"layout": "spiral"}, "Unknown layout"),
+                                 ({"style": "star"}, "Unknown style"),
+                                 ({"size": "huge"}, "Unknown size"),
+                                 ({"upper_text_content": "weight"},
+                                  "Unknown upper_text_content")):
+            result = automation.insert_balloons(**kwargs)
+            self.assertFalse(result["success"])
+            self.assertIn(expected, result["message"])
+
+    def test_balloons_pass_the_resolved_enum_values(self):
+        doc = self._doc()
+        result = self._automation(doc).insert_balloons(
+            layout="left", style="hexagon", size="3_chars",
+            upper_text_content="quantity")
+
+        self.assertTrue(result["success"], result["message"])
+        call = [c for c in doc.calls if c[0] == "AutoBalloon3"][0]
+        self.assertEqual(call[1], 6)        # swDetailingBalloonLayout_Left
+        self.assertEqual(call[3], 3)        # swBS_Hexagon
+        self.assertEqual(call[4], 3)        # swBF_3Chars
+        self.assertEqual(call[5], 2)        # swBalloonTextQuantity
+        self.assertEqual(result["data"]["balloon_count"], 3)
+
+    def test_balloons_fail_when_nothing_is_placed(self):
+        doc = self._doc()
+        doc.fail.add("AutoBalloon3")
+        result = self._automation(doc).insert_balloons()
+        self.assertFalse(result["success"])
+        self.assertIn("No balloon was placed", result["message"])
+
+    # --- center marks ----------------------------------------------------
+    def test_center_marks_require_points(self):
+        result = self._automation().insert_center_marks([])
+        self.assertFalse(result["success"])
+        self.assertIn("points is required", result["message"])
+
+    def test_center_marks_reject_an_unknown_style(self):
+        result = self._automation().insert_center_marks([[20, 20]],
+                                                        style="cross")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown style", result["message"])
+
+    def test_center_marks_select_each_circle_and_pass_the_style(self):
+        doc = self._doc()
+        result = self._automation(doc).insert_center_marks(
+            [[20, 20], [40, 20]], style="linear_group", unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(len(doc.Extension.picks), 2)
+        self.assertTrue(doc.Extension.picks[1]["append"])
+        call = [c for c in doc.calls if c[0] == "InsertCenterMark2"][0]
+        self.assertEqual(call[1], 3)        # swCenterMark_LinearGroup
+        self.assertEqual(result["data"]["center_mark_count"], 2)
+
+    def test_center_marks_fail_when_no_point_lands_on_an_edge(self):
+        doc = self._doc()
+        doc.Extension.refuse = True
+        result = self._automation(doc).insert_center_marks([[20, 20]])
+        self.assertFalse(result["success"])
+        self.assertIn("None of the points", result["message"])
+
+    # --- listing ---------------------------------------------------------
+    def test_annotations_are_listed_per_view_with_readable_types(self):
+        note = FakeNote("Deburr")
+        doc = self._doc(annotations=[note.annotation,
+                                     FakeAnnotation("Dim1", 4)])
+        result = self._automation(doc).list_drawing_annotations()
+
+        self.assertTrue(result["success"], result["message"])
+        items = result["data"]["views"][0]["annotations"]
+        self.assertEqual([a["type"] for a in items],
+                         ["note", "display_dimension"])
+        self.assertEqual(items[0]["text"], "Deburr")
+        self.assertEqual(result["data"]["total"], 2)
+
+    def test_annotations_can_be_filtered_by_type(self):
+        note = FakeNote("Deburr")
+        doc = self._doc(annotations=[note.annotation,
+                                     FakeAnnotation("Dim1", 4)])
+        result = self._automation(doc).list_drawing_annotations(
+            annotation_type="display_dimension")
+        self.assertEqual(result["data"]["total"], 1)
+
+    def test_annotation_filter_rejects_an_unknown_type(self):
+        result = self._automation().list_drawing_annotations(
+            annotation_type="weld_symbol")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown annotation_type", result["message"])
+
+    def test_annotation_tools_are_registered_and_gated(self):
+        names = {tool.name for tool in asyncio.run(list_tools())}
+        for tool in ("add_drawing_dimension", "insert_drawing_note",
+                     "insert_balloons", "insert_center_marks"):
+            self.assertIn(tool, names)
+            self.assertTrue(_is_effectively_mutating(tool, {}), tool)
+        self.assertIn("list_drawing_annotations", names)
+        self.assertFalse(
+            _is_effectively_mutating("list_drawing_annotations", {}))
+
+
+# ============================================================================
+# Assembly component editing
+# ============================================================================
+
+class EditableComponent(FakeComponent):
+    """A component whose document and suppression state can change."""
+
+    def __init__(self, name, path="C:/parts/Bracket.SLDPRT", suppression=2):
+        super().__init__(name, path=path)
+        self.suppression = suppression
+        self.siblings = []
+
+    def GetSuppression(self):
+        return self.suppression
+
+    def Select4(self, append, data, popup=False):
+        if not append:
+            for other in self.siblings:
+                other.selected = False
+        self.selected = True
+        return True
+
+
+class RecordingComponentPatternManager:
+    """FeatureManager that grows the assembly the way a pattern would."""
+
+    def __init__(self, owner):
+        self.owner = owner
+        self.calls = {}
+
+    def _record(self, name, args):
+        self.calls[name] = args
+        if name in self.owner.fail:
+            return None
+        for index in range(self.owner.pattern_instances):
+            self.owner.components.append(
+                EditableComponent("Bracket-%d" % (index + 3)))
+        return FakeSolidFeature("LocalLPattern1")
+
+    def FeatureLinearPattern5(self, *args):
+        return self._record("FeatureLinearPattern5", args)
+
+    def FeatureCircularPattern5(self, *args):
+        return self._record("FeatureCircularPattern5", args)
+
+
+class EditableAssemblyDoc(FakeAssemblyDoc):
+    """An assembly whose components can be deleted, replaced and suppressed."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.assembly_calls = []
+        self.fail = set()
+        self.exploded_views = []
+        self.exploded = False
+        self.pattern_instances = 2
+        self.FeatureManager = RecordingComponentPatternManager(self)
+
+    def _selected(self):
+        return [c for c in self.components if getattr(c, "selected", False)]
+
+    def delete_selected(self):
+        # FakeAssemblyDoc deletes mates here; the assembly-editing tests
+        # delete the selected components instead.
+        if "delete" in self.fail:
+            return
+        for component in self._selected():
+            self.components.remove(component)
+
+    def GetActiveConfiguration(self):
+        return type("Configuration", (), {"Name": "Default"})()
+
+    def SetComponentSuppression(self, state):
+        self.assembly_calls.append(("SetComponentSuppression", state))
+        if "SetComponentSuppression" in self.fail:
+            return False
+        for component in self._selected():
+            component.suppression = state
+        return True
+
+    def ReplaceComponents2(self, path, config, all_instances, use_config,
+                           reattach):
+        self.assembly_calls.append(("ReplaceComponents2", path, config,
+                                    all_instances, use_config, reattach))
+        if "ReplaceComponents2" in self.fail:
+            return False
+        for component in self._selected():
+            component._path = path
+        return True
+
+    def AutoExplode(self):
+        self.assembly_calls.append(("AutoExplode",))
+        if "AutoExplode" in self.fail:
+            return False
+        self.exploded_views.append("ExplView%d"
+                                   % (len(self.exploded_views) + 1))
+        return True
+
+    def GetExplodedViewNames2(self, configuration):
+        return list(self.exploded_views)
+
+    def ShowExploded2(self, show, name):
+        self.assembly_calls.append(("ShowExploded2", show, name))
+        if "ShowExploded2" in self.fail:
+            return False
+        self.exploded = bool(show)
+        return True
+
+    def IsExploded(self):
+        return self.exploded
+
+
+class AssemblyEditTests(unittest.TestCase):
+    def _automation(self, components=None):
+        doc = EditableAssemblyDoc()
+        doc.components = list(components if components is not None else [
+            EditableComponent("Bracket-1"),
+            EditableComponent("Bracket-2")])
+        for component in doc.components:
+            component.siblings = doc.components
+        return FakeAssemblyAutomation(doc)
+
+    @contextmanager
+    def _replacement_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "Bracket-Long.SLDPRT")
+            Path(path).write_bytes(b"part")
+            yield path
+
+    # --- deletion --------------------------------------------------------
+    def test_delete_rejects_an_unknown_component(self):
+        result = self._automation().delete_component("Missing-1")
+        self.assertFalse(result["success"])
+        self.assertIn("not found", result["message"])
+
+    def test_delete_requires_a_name(self):
+        result = self._automation().delete_component("")
+        self.assertFalse(result["success"])
+        self.assertIn("name is required", result["message"])
+
+    def test_delete_is_verified_against_the_component_list(self):
+        automation = self._automation()
+        result = automation.delete_component("Bracket-1")
+
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(result["data"]["remaining_components"], ["Bracket-2"])
+        self.assertEqual(result["data"]["component_count"], 1)
+
+    def test_delete_fails_when_the_component_survives(self):
+        automation = self._automation()
+        automation.doc.fail.add("delete")
+        result = automation.delete_component("Bracket-1")
+        self.assertFalse(result["success"])
+        self.assertIn("still in the assembly", result["message"])
+
+    # --- replacement -----------------------------------------------------
+    def test_replace_rejects_a_missing_file(self):
+        result = self._automation().replace_component(
+            "Bracket-1", "C:/does/not/exist.SLDPRT")
+        self.assertFalse(result["success"])
+        self.assertIn("Replacement file not found", result["message"])
+
+    def test_replace_rejects_the_document_already_referenced(self):
+        automation = self._automation()
+        with self._replacement_file() as path:
+            automation.doc.components[0]._path = path
+            result = automation.replace_component("Bracket-1", path)
+        self.assertFalse(result["success"])
+        self.assertIn("already references", result["message"])
+
+    def test_replace_is_verified_by_the_referenced_document(self):
+        automation = self._automation()
+        with self._replacement_file() as path:
+            result = automation.replace_component("Bracket-1", path,
+                                                  configuration="Long")
+            self.assertTrue(result["success"], result["message"])
+            self.assertEqual(result["data"]["path"], os.path.abspath(path))
+
+        call = [c for c in automation.doc.assembly_calls
+                if c[0] == "ReplaceComponents2"][0]
+        self.assertEqual(call[2], "Long")
+        self.assertTrue(call[4])         # UseConfigChoice follows the config
+        self.assertEqual(result["data"]["instances_replaced"], 1)
+
+    def test_replace_fails_when_the_document_is_unchanged(self):
+        automation = self._automation()
+        automation.doc.fail.add("ReplaceComponents2")
+        with self._replacement_file() as path:
+            result = automation.replace_component("Bracket-1", path)
+        self.assertFalse(result["success"])
+        self.assertIn("still references", result["message"])
+
+    # --- suppression -----------------------------------------------------
+    def test_suppression_rejects_an_unknown_state(self):
+        result = self._automation().set_component_suppression(
+            "Bracket-1", "frozen")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown state", result["message"])
+
+    def test_suppression_is_verified_by_reading_the_state_back(self):
+        automation = self._automation()
+        result = automation.set_component_suppression("Bracket-1",
+                                                      "suppressed")
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(result["data"]["state"], "suppressed")
+        self.assertEqual(result["data"]["previous_state"], "resolved")
+        self.assertIn(("SetComponentSuppression", 0),
+                      automation.doc.assembly_calls)
+
+    def test_resolved_and_fully_resolved_satisfy_each_other(self):
+        automation = self._automation()
+        automation.doc.components[0].suppression = 3
+        automation.doc.fail.add("SetComponentSuppression")
+        result = automation.set_component_suppression("Bracket-1", "resolved")
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(result["data"]["state"], "fully_resolved")
+
+    def test_suppression_failure_reports_the_actual_state(self):
+        automation = self._automation()
+        automation.doc.fail.add("SetComponentSuppression")
+        result = automation.set_component_suppression("Bracket-1",
+                                                      "suppressed")
+        self.assertFalse(result["success"])
+        self.assertIn("rather than suppressed", result["message"])
+
+    # --- exploded views --------------------------------------------------
+    def test_explode_is_verified_against_the_exploded_view_list(self):
+        result = self._automation().explode_assembly()
+        self.assertTrue(result["success"], result["message"])
+        self.assertEqual(result["data"]["exploded_view"], "ExplView1")
+
+    def test_explode_failure_explains_the_usual_cause(self):
+        automation = self._automation()
+        automation.doc.fail.add("AutoExplode")
+        result = automation.explode_assembly()
+        self.assertFalse(result["success"])
+        self.assertIn("fully fixed assembly", result["message"])
+
+    def test_show_exploded_requires_an_existing_view(self):
+        result = self._automation().show_exploded(True)
+        self.assertFalse(result["success"])
+        self.assertIn("no exploded view", result["message"])
+
+    def test_show_exploded_is_verified_by_the_exploded_state(self):
+        automation = self._automation()
+        automation.explode_assembly()
+
+        result = automation.show_exploded(True)
+        self.assertTrue(result["success"], result["message"])
+        self.assertTrue(result["data"]["exploded"])
+
+        result = automation.show_exploded(False)
+        self.assertTrue(result["success"], result["message"])
+        self.assertFalse(result["data"]["exploded"])
+
+    def test_show_exploded_reports_a_view_that_stayed_collapsed(self):
+        automation = self._automation()
+        automation.explode_assembly()
+        automation.doc.fail.add("ShowExploded2")
+        result = automation.show_exploded(True)
+        self.assertFalse(result["success"])
+        self.assertIn("did not explode", result["message"])
+
+    def test_show_exploded_rejects_an_unknown_view(self):
+        automation = self._automation()
+        automation.explode_assembly()
+        result = automation.show_exploded(True, "ExplView9")
+        self.assertFalse(result["success"])
+        self.assertIn("not found", result["message"])
+
+    def test_list_exploded_views_reports_the_current_state(self):
+        automation = self._automation()
+        automation.explode_assembly()
+        automation.show_exploded(True)
+        result = automation.list_exploded_views()
+        self.assertEqual(result["data"]["exploded_views"], ["ExplView1"])
+        self.assertTrue(result["data"]["exploded"])
+
+    # --- patterns --------------------------------------------------------
+    def test_pattern_rejects_an_unknown_type(self):
+        result = self._automation().pattern_components(
+            ["Bracket-1"], pattern_type="table", direction_entity="Edge1")
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown pattern_type", result["message"])
+
+    def test_pattern_requires_seed_components(self):
+        result = self._automation().pattern_components(
+            [], direction_entity="Edge1")
+        self.assertFalse(result["success"])
+        self.assertIn("components is required", result["message"])
+
+    def test_pattern_requires_a_direction(self):
+        result = self._automation().pattern_components(["Bracket-1"])
+        self.assertFalse(result["success"])
+        self.assertIn("A direction is required", result["message"])
+
+    def test_pattern_requires_at_least_two_instances(self):
+        result = self._automation().pattern_components(
+            ["Bracket-1"], direction_entity="Edge1", count=1)
+        self.assertFalse(result["success"])
+        self.assertIn("count must be at least 2", result["message"])
+
+    def test_linear_pattern_converts_the_spacing_to_meters(self):
+        automation = self._automation()
+        result = automation.pattern_components(
+            ["Bracket-1"], count=3, spacing=25.0,
+            direction_entity="Edge1", unit="mm")
+
+        self.assertTrue(result["success"], result["message"])
+        args = automation.doc.FeatureManager.calls["FeatureLinearPattern5"]
+        self.assertEqual(args[0], 3)
+        self.assertAlmostEqual(args[1], 0.025)
+        self.assertEqual(args[2], 1)       # no second direction was asked for
+        self.assertEqual(result["data"]["instances_added"], 2)
+
+    def test_circular_pattern_converts_the_angle_to_radians(self):
+        automation = self._automation()
+        result = automation.pattern_components(
+            ["Bracket-1"], pattern_type="circular", count=4, spacing=90.0,
+            direction_entity="Axis1")
+
+        self.assertTrue(result["success"], result["message"])
+        args = automation.doc.FeatureManager.calls["FeatureCircularPattern5"]
+        self.assertEqual(args[0], 4)
+        self.assertAlmostEqual(args[1], math.radians(90.0))
+
+    def test_pattern_reports_a_seed_that_cannot_be_selected(self):
+        automation = self._automation()
+        result = automation.pattern_components(
+            ["Missing-1"], direction_entity="Edge1")
+        self.assertFalse(result["success"])
+        self.assertIn("Could not select seed component", result["message"])
+
+    def test_pattern_fails_when_no_instance_appears(self):
+        automation = self._automation()
+        automation.doc.fail.add("FeatureLinearPattern5")
+        result = automation.pattern_components(
+            ["Bracket-1"], direction_entity="Edge1")
+        self.assertFalse(result["success"])
+        self.assertIn("produced no instances", result["message"])
+
+    def test_component_edit_tools_are_registered_and_gated(self):
+        names = {tool.name for tool in asyncio.run(list_tools())}
+        for tool in ("delete_component", "replace_component",
+                     "set_component_suppression", "pattern_components",
+                     "explode_assembly", "show_exploded"):
+            self.assertIn(tool, names)
+            self.assertTrue(_is_effectively_mutating(tool, {}), tool)
+        self.assertIn("list_exploded_views", names)
+        self.assertFalse(_is_effectively_mutating("list_exploded_views", {}))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

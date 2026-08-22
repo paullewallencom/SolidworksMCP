@@ -233,4 +233,118 @@ TOOLS = [
             "required": []
         }
     ),
+    Tool(
+        name="add_drawing_dimension",
+        description="Add a dimension to a drawing view by pointing at the "
+                    "geometry with sheet coordinates. Use this when "
+                    "insert_model_annotations imports nothing, which is the "
+                    "usual case for a model whose dimensions were never "
+                    "marked for drawing.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "entities": {
+                    "type": "array",
+                    "description": "Geometry to dimension: [{\"point\": [x, y], "
+                                   "\"select_type\": \"EDGE\"}]. Sheet "
+                                   "coordinates in user units. One entity "
+                                   "dimensions itself, two the distance "
+                                   "between them.",
+                    "items": {"type": "object", "additionalProperties": True}},
+                "x": {"type": "number", "description": "Dimension placement on the sheet"},
+                "y": {"type": "number"},
+                "dimension_type": {"type": "string", "default": "smart",
+                                   "description": "smart, horizontal, vertical, radial, diameter"},
+                "view_name": {"type": "string"},
+                "unit": {"type": "string"}
+            },
+            "required": ["entities", "x", "y"]
+        }
+    ),
+    Tool(
+        name="insert_drawing_note",
+        description="Place a text note on the sheet, optionally with a leader "
+                    "attached to drawing geometry.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "x": {"type": "number", "description": "Note position on the sheet"},
+                "y": {"type": "number"},
+                "leader_point": {"type": "array", "items": {"type": "number"},
+                                 "description": "[x, y] the leader attaches to"},
+                "leader_select_type": {"type": "string", "default": "EDGE"},
+                "view_name": {"type": "string"},
+                "unit": {"type": "string"}
+            },
+            "required": ["text", "x", "y"]
+        }
+    ),
+    Tool(
+        name="insert_balloons",
+        description="Balloon every component in a drawing view of an "
+                    "assembly. Pair with insert_bom_table so the balloon "
+                    "numbers match the BOM.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "view_name": {"type": "string",
+                              "description": "View to balloon; first view on the sheet if omitted"},
+                "layout": {"type": "string", "default": "square",
+                           "description": "square, circle, top, bottom, left, right"},
+                "style": {"type": "string", "default": "circular",
+                          "description": "circular, triangle, hexagon, box, diamond, "
+                                         "pentagon, split_circle, underline, square, "
+                                         "inspection, none"},
+                "size": {"type": "string", "default": "2_chars",
+                         "description": "tightest, 1_char .. 5_chars, user_defined"},
+                "upper_text_content": {"type": "string", "default": "item_number",
+                                       "description": "item_number, quantity, custom, "
+                                                      "file_name, part_number, "
+                                                      "component_reference"},
+                "upper_text": {"type": "string",
+                               "description": "Text used when the content is 'custom'"},
+                "lower_text_content": {"type": "string"},
+                "lower_text": {"type": "string"},
+                "ignore_multiple": {"type": "boolean", "default": False,
+                                    "description": "Balloon only one instance of a repeated component"}
+            },
+            "required": []
+        }
+    ),
+    Tool(
+        name="insert_center_marks",
+        description="Put center marks on circular edges picked by sheet "
+                    "coordinate.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "points": {"type": "array",
+                           "items": {"type": "array", "items": {"type": "number"}},
+                           "description": "[[x, y], ...] landing on the circular edges"},
+                "view_name": {"type": "string"},
+                "style": {"type": "string", "default": "single",
+                          "description": "single, linear_group, circular_group"},
+                "propagate": {"type": "boolean", "default": True,
+                              "description": "Also mark the other circles of the same pattern"},
+                "unit": {"type": "string"}
+            },
+            "required": ["points"]
+        }
+    ),
+    Tool(
+        name="list_drawing_annotations",
+        description="List the annotations of the drawing, grouped by view, "
+                    "with type, position and text or dimension value.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "view_name": {"type": "string"},
+                "annotation_type": {"type": "string",
+                                    "description": "note, display_dimension, center_mark, "
+                                                   "datum_tag, surface_finish, gtol"}
+            },
+            "required": []
+        }
+    ),
 ]

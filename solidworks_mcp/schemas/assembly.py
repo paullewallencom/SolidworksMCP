@@ -126,4 +126,119 @@ TOOLS = [
             "required": []
         }
     ),
+    Tool(
+        name="delete_component",
+        description="Delete a component from the assembly. A component held "
+                    "by a mate or a pattern must have that removed first.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "delete_children": {"type": "boolean", "default": False,
+                                    "description": "Also delete features that depend on it"}
+            },
+            "required": ["name"]
+        }
+    ),
+    Tool(
+        name="replace_component",
+        description="Replace a component with a different part or assembly. "
+                    "Verified by reading back which document the component "
+                    "references, since the API reports success for a "
+                    "replacement it silently rejected.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Component to replace"},
+                "path": {"type": "string", "description": "Replacement .sldprt or .sldasm"},
+                "configuration": {"type": "string"},
+                "all_instances": {"type": "boolean", "default": False},
+                "reattach_mates": {"type": "boolean", "default": True}
+            },
+            "required": ["name", "path"]
+        }
+    ),
+    Tool(
+        name="set_component_suppression",
+        description="Suppress, resolve or lighten a component.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "state": {"type": "string", "default": "resolved",
+                          "description": "suppressed, lightweight, resolved, fully_resolved"}
+            },
+            "required": ["name"]
+        }
+    ),
+    Tool(
+        name="pattern_components",
+        description="Pattern components linearly or about an axis. Selection "
+                    "marks follow the feature patterns: direction or axis 1, "
+                    "seed components 4.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "components": {"type": "array", "items": {"type": "string"},
+                               "description": "Seed component names"},
+                "pattern_type": {"type": "string", "default": "linear",
+                                 "description": "linear or circular"},
+                "count": {"type": "integer", "default": 3},
+                "spacing": {"type": "number", "default": 50.0,
+                            "description": "Distance, or angle in degrees for a circular pattern"},
+                "direction_entity": {"type": "string",
+                                     "description": "Edge or axis giving the direction"},
+                "direction_edge_ray": {"type": "object", "additionalProperties": True,
+                                       "description": "Ray picking that edge instead"},
+                "reverse": {"type": "boolean", "default": False},
+                "count2": {"type": "integer", "default": 1},
+                "spacing2": {"type": "number", "default": 50.0},
+                "direction2_entity": {"type": "string"},
+                "direction2_edge_ray": {"type": "object", "additionalProperties": True},
+                "reverse2": {"type": "boolean", "default": False},
+                "equal_spacing": {"type": "boolean", "default": True,
+                                  "description": "Circular only: spread evenly over the total angle"},
+                "feature_name": {"type": "string"},
+                "unit": {"type": "string"}
+            },
+            "required": ["components"]
+        }
+    ),
+    Tool(
+        name="explode_assembly",
+        description="Build an exploded view automatically. Needs at least two "
+                    "components that are mated rather than fixed.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "configuration": {"type": "string"}
+            },
+            "required": []
+        }
+    ),
+    Tool(
+        name="show_exploded",
+        description="Expand or collapse an exploded view.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "show": {"type": "boolean", "default": True},
+                "name": {"type": "string",
+                         "description": "Exploded view; the only one if omitted"}
+            },
+            "required": []
+        }
+    ),
+    Tool(
+        name="list_exploded_views",
+        description="List the exploded views of a configuration and whether "
+                    "the assembly is currently exploded.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "configuration": {"type": "string"}
+            },
+            "required": []
+        }
+    ),
 ]
