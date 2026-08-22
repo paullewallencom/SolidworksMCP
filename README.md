@@ -38,6 +38,8 @@ Current release: **6.5.31**. The release was acceptance-tested with
   where-used across a project folder.
 - Structured diagnostics, modal-dialog preflight, a narrowly scoped Modify
   watchdog, and finite recovery policies.
+- A desktop chat application that drives all of it in plain language, with
+  per-message effort selection and approval before any change to the model.
 
 ## What this fork adds
 
@@ -45,8 +47,9 @@ This repository is a fork of
 [alisamsam/Solidworks-MCP](https://github.com/alisamsam/Solidworks-MCP). The
 upstream release exposed **82 tools** covering sketches, solid features,
 bodies, probes, vectorization and the transactional layer. This fork brings
-that to **143 tools** and the test suite from 155 to **382 tests**, all of
-which pass.
+that to **143 tools** and the server's test suite from 155 to **382 tests**.
+It also adds a desktop application that uses the server, with a suite of its
+own; all **454 tests** pass.
 
 The additions follow the discipline the upstream project already established:
 no COM return value is trusted. Every new operation reads the resulting state
@@ -133,6 +136,14 @@ no geometry is deleted rather than left in the tree.
 configuration that was never activated, so the active configuration is read
 back afterwards.
 
+### Desktop application
+
+`solidworks_mcp_app/` is a chat window that drives the server directly, so the
+tools can be used without a separate MCP client. It adds an approval gate in
+front of every change to the model, a local classifier that picks a thinking
+budget per message, and a live view of the session and the active document.
+See [Desktop application](#desktop-application).
+
 ### Beyond the tools
 
 - Tool schemas moved out of `server.py` into a `schemas/` package grouped by
@@ -188,6 +199,49 @@ the machine's CUDA driver first if the default wheel does not match it;
 
 `requirements.txt` still lists the base dependencies for anyone installing
 without the package metadata.
+
+## Desktop application
+
+The MCP server needs an MCP client. `solidworks_mcp_app/` is one: a desktop
+chat window that puts Claude in front of the 143 tools, so SOLIDWORKS can be
+driven in plain language without a separate editor or IDE in the loop.
+
+```powershell
+python -m pip install -e ".[app]"
+$env:ANTHROPIC_API_KEY = "sk-ant-..."
+python -m solidworks_mcp_app
+```
+
+The key can also be entered in the window; the environment variable wins when
+both are set. `--browser` opens the interface in the default browser instead
+of a native window, and `--no-window` serves it without opening anything.
+
+What the window adds over a general-purpose MCP client:
+
+- **Approval before change.** Every tool that alters the model, writes a file
+  or closes a document is shown with its arguments and waits. Read-only tools
+  run immediately. The classification is imported from the server's own
+  registry, so a tool added there cannot start running unannounced, and a
+  name the registry does not recognise is treated as a change. Auto-accept is
+  one toggle, and a refused call is reported to the model as refused so it
+  proposes something else rather than retrying.
+- **Automatic effort.** Extended thinking is chosen per message by a local
+  classifier that reads the request in Turkish or English: reading the model
+  costs nothing, a multi-step sheet metal job or an open-ended design
+  question buys a large budget, and a turn that ended in a tool error raises
+  the next one. The level can also be pinned, and the badge under the
+  composer says which reasons produced it.
+- **The session, visible.** Connection state distinguishes "the MCP server is
+  not running" from "SOLIDWORKS is not open", the active document is polled
+  from the live session, and reconnect restarts the child process rather than
+  pretending a stale COM session can be revived.
+- **The turn, as it happens.** Reasoning, each tool call, its arguments and
+  its verified result stream into the transcript, so a wrong plan is visible
+  while it can still be stopped.
+
+The application holds the conversation, the approval gate and the window. It
+contains no CAD logic at all: every operation goes through the same MCP server
+any other client would use.
 
 ## MCP configuration
 
@@ -313,7 +367,7 @@ The repository contains the deterministic unit and regression suite:
 python -m unittest discover -s tests -p "test_*.py"
 ```
 
-The suite passes **382 tests**. These tests do not replace live acceptance
+The suite passes **454 tests**. These tests do not replace live acceptance
 for COM behavior: qualifying another SOLIDWORKS major version should also cover
 standard planes, planar faces, existing-sketch activation, view recovery,
 features, transactions, vectorization, and export.
@@ -335,8 +389,18 @@ SolidworksMCP/
 |   |-- automation/                SOLIDWORKS COM implementation
 |   |-- models/lineart/            Git-LFS checkpoints and licenses
 |   `-- utils/
+|-- solidworks_mcp_app/            desktop chat application (MCP client)
+|   |-- __main__.py                window launcher
+|   |-- server.py                  local HTTP and event stream
+|   |-- agent.py                   Claude agent loop
+|   |-- mcp_client.py              stdio session with the MCP server
+|   |-- approval.py                what needs approving, and the gate
+|   |-- effort.py                  automatic thinking-budget selection
+|   |-- settings.py                per-user configuration
+|   `-- static/                    interface
 `-- tests/
-    `-- test_v6.py                 unit and regression suite
+    |-- test_v6.py                 unit and regression suite
+    `-- test_app.py                desktop application suite
 ```
 
 Runtime logs, caches, local client settings, checkpoints, generated reports,

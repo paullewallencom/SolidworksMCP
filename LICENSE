@@ -39,8 +39,8 @@ annotations, the assembly component and mate operations, the sheet metal
 tools and flat pattern export, the manufacturing package export, the document
 search and reference tracing tools, the loft/rib/draft/hole features, the
 configuration, property, material, dimension and equation tools, the
-packaging metadata and continuous integration setup, and the tool schema
-package.
+packaging metadata and continuous integration setup, the tool schema package,
+and the desktop application in solidworks_mcp_app/.
 
 Model weights packaged under solidworks_mcp/models/lineart/ are third-party
 work under their own terms; those notices are retained in

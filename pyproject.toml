@@ -52,12 +52,23 @@ vision = [
     "transformers>=4.57,<5",
     "huggingface-hub>=0.36,<1",
 ]
+# The desktop chat application in solidworks_mcp_app/. It is a client of the
+# server rather than part of it, so nothing here is needed to run the MCP
+# server itself.
+app = [
+    "anthropic>=1.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "sse-starlette>=2.1",
+    "pywebview>=5.0",
+]
 dev = [
     "build>=1.2",
 ]
 
 [project.scripts]
 solidworks-mcp = "solidworks_mcp.server:run"
+solidworks-mcp-desktop = "solidworks_mcp_app.__main__:main"
 
 [project.urls]
 Homepage = "https://github.com/aryesil/SolidworksMCP"
@@ -72,6 +83,7 @@ include = ["solidworks_mcp*"]
 
 [tool.setuptools.package-data]
 solidworks_mcp = ["config.json"]
+solidworks_mcp_app = ["static/*"]
 
 [tool.setuptools.exclude-package-data]
 # The line-art checkpoints are Git LFS objects downloaded on demand; shipping

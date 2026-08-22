@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SolidworksMCP Desktop</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div class="shell">
+
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">SW</div>
+        <div class="brand-text">
+          <strong>SolidworksMCP</strong>
+          <span id="app-version">Desktop</span>
+        </div>
+      </div>
+
+      <button class="ghost-button" id="new-chat">New conversation</button>
+
+      <div class="panel">
+        <div class="panel-title">Session</div>
+        <div class="status-row">
+          <span class="dot" id="connection-dot"></span>
+          <span id="connection-text">Connecting…</span>
+        </div>
+        <div class="status-row muted">
+          <span id="tool-count">0 tools</span>
+        </div>
+        <div class="status-row muted">
+          <span id="document-name">No document</span>
+        </div>
+        <button class="ghost-button small" id="reconnect">Reconnect</button>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">Model</div>
+        <select id="model-select"></select>
+
+        <div class="panel-title spaced">Effort</div>
+        <select id="effort-select"></select>
+        <p class="hint" id="effort-hint">Auto reads the request and picks a
+          thinking budget for it.</p>
+      </div>
+
+      <div class="panel">
+        <label class="switch">
+          <input type="checkbox" id="auto-approve">
+          <span>Auto-accept changes</span>
+        </label>
+        <p class="hint">Off: every change to the model is approved first.</p>
+      </div>
+
+      <div class="panel grow">
+        <div class="panel-title">API key</div>
+        <div id="key-state" class="hint">Checking…</div>
+        <input type="password" id="api-key" placeholder="sk-ant-…"
+               autocomplete="off">
+        <button class="ghost-button small" id="save-key">Save key</button>
+
+        <div class="panel-title spaced">Shop conventions</div>
+        <textarea id="prompt-extra" rows="3"
+                  placeholder="Default material, drawing standard, units…"></textarea>
+        <button class="ghost-button small" id="save-extra">Save</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title" id="topbar-title">New conversation</div>
+        <div class="topbar-meta" id="usage-meta"></div>
+      </header>
+
+      <section class="transcript" id="transcript">
+        <div class="welcome" id="welcome">
+          <h1>Talk to SOLIDWORKS.</h1>
+          <p>Describe the part, the assembly or the drawing you want. Every
+             change to the model is shown before it runs.</p>
+          <div class="examples">
+            <button class="example">Aktif dokümanın feature listesini çıkar</button>
+            <button class="example">100x60x5 mm bir plaka oluştur, dört köşesine 6 mm delik aç</button>
+            <button class="example">Bu sac parçanın açınımını DXF olarak masaüstüne aktar</button>
+            <button class="example">Montajdaki parçaların malzeme ve kütlelerini listele</button>
+          </div>
+        </div>
+      </section>
+
+      <footer class="composer">
+        <div class="composer-box">
+          <textarea id="input" rows="1"
+                    placeholder="Ask for a feature, a drawing, an export…"></textarea>
+          <button id="send" class="send-button" title="Send">Send</button>
+          <button id="stop" class="send-button stop hidden" title="Stop">Stop</button>
+        </div>
+        <div class="composer-meta">
+          <span id="effort-badge" class="badge hidden"></span>
+          <span id="composer-hint">Enter sends · Shift+Enter for a new line</span>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
