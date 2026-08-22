@@ -9,6 +9,7 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [{ name = "Samsaam Ali Baig" }]
+maintainers = [{ name = "Arda Yeşil" }]
 keywords = ["solidworks", "cad", "mcp", "model-context-protocol", "com", "automation"]
 dynamic = ["version"]
 

@@ -1,6 +1,7 @@
 MIT License
 
 Copyright (c) 2026 Samsaam Ali Baig
+Copyright (c) 2026 Arda Yeşil
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +20,25 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+---
+
+Attribution
+-----------
+
+This repository is a fork of Solidworks-MCP by Samsaam Ali Baig
+(https://github.com/alisamsam/Solidworks-MCP), which is distributed under the
+MIT License. The original copyright notice above is retained as that license
+requires.
+
+Modifications made in this fork are copyright (c) 2026 Arda Yeşil and are
+released under the same MIT License, so the terms above cover the work as a
+whole. They include, among other changes, the assembly component and mate
+operations, the loft/rib/draft/hole features, the drawing document support,
+the packaging metadata and continuous integration setup, and the tool schema
+package.
+
+Model weights packaged under solidworks_mcp/models/lineart/ are third-party
+work under their own terms; those notices are retained in
+solidworks_mcp/models/lineart/LICENSES.md and are not covered by this file.

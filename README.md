@@ -198,7 +198,8 @@ SolidworksMCP/
 |-- requirements.txt
 |-- LICENSE
 |-- solidworks_mcp/
-|   |-- server.py                  MCP schemas and dispatch
+|   |-- server.py                  MCP dispatch and handlers
+|   |-- schemas/                   tool schemas, grouped by family
 |   |-- tool_registry.py           high-level tool metadata
 |   |-- vector_worker.py           isolated scientific worker
 |   |-- config.py / config.json
@@ -219,4 +220,8 @@ repository.
 The server is distributed under the MIT License; see `LICENSE`. Packaged model
 notices are retained separately in `solidworks_mcp/models/lineart/LICENSES.md`.
 
-Original project: [alisamsam/Solidworks-MCP](https://github.com/alisamsam/Solidworks-MCP).
+This repository is a fork of
+[alisamsam/Solidworks-MCP](https://github.com/alisamsam/Solidworks-MCP) by
+Samsaam Ali Baig. The original copyright notice is retained, and the
+modifications made here are released under the same MIT License. `LICENSE`
+records both copyright holders and summarises what this fork adds.
