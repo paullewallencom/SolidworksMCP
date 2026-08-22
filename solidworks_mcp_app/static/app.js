@@ -255,10 +255,15 @@ async function readStream(response) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let handled = 0;
   for (;;) {
     const {value, done} = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, {stream: true});
+    // The server ends every line with CRLF, which the spec allows and which
+    // a parser splitting on a bare blank line never finds: the buffer then
+    // grows for the whole turn and not one event is handled. Line endings
+    // are normalised before anything is split.
+    buffer += decoder.decode(value, {stream: true}).replace(/\r\n/g, "\n");
     let split;
     while ((split = buffer.indexOf("\n\n")) >= 0) {
       const chunk = buffer.slice(0, split);
@@ -269,11 +274,18 @@ async function readStream(response) {
         if (!payload) continue;
         try {
           handle(JSON.parse(payload));
+          handled += 1;
         } catch (error) {
           console.error("bad event", payload, error);
         }
       }
     }
+  }
+  // A turn that produced nothing readable is a failure of this parser or of
+  // the framing it expects, and silence is the worst way to report it.
+  if (!handled) {
+    addNotice("The reply could not be read. Nothing in the stream parsed as "
+            + "an event.");
   }
 }
 
