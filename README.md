@@ -44,7 +44,7 @@ Install Git LFS before cloning, or pull the model objects afterwards:
 
 ```powershell
 git lfs install
-git clone https://github.com/czuryk/SolidworksMCP.git
+git clone https://github.com/aryesil/SolidworksMCP.git
 Set-Location SolidworksMCP
 git lfs pull
 ```
