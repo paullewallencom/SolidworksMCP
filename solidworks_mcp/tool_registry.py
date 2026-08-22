@@ -471,6 +471,8 @@ MUTATING_TOOLS = {
     "set_material", "set_dimension", "add_equation", "set_equation",
     "delete_equation", "rebuild_document",
     "insert_component", "set_component_fixed", "add_mate", "delete_mate",
+    "create_loft", "create_rib", "apply_draft", "simple_hole",
+    "hole_wizard",
 } | (NEW_TOOL_NAMES - {"analyze_sketch_dof", "get_session_metrics",
                        "get_capabilities", "export_sketch_geometry",
                        "render_sketch_svg", "compare_sketches",

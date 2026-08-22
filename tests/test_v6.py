@@ -4974,5 +4974,348 @@ class AssemblyTests(unittest.TestCase):
         self.assertTrue(_is_effectively_mutating("add_mate", {}))
         self.assertFalse(_is_effectively_mutating("list_mates", {}))
 
+# ============================================================================
+# Loft / rib / draft / hole fakes
+# ============================================================================
+
+class FakeBody:
+    def __init__(self, name="Body1", face_count=6):
+        self.Name = name
+        self._face_count = face_count
+
+    def GetFaceCount(self):
+        return self._face_count
+
+
+class FakeSolidFeature:
+    def __init__(self, name="Loft1", faces=4):
+        self.Name = name
+        self._faces = faces
+
+    def GetFaces(self):
+        return ["face"] * self._faces
+
+
+class RecordingFeatureManager:
+    """Records the arguments of each feature call and returns a live feature."""
+
+    def __init__(self, owner):
+        self.owner = owner
+        self.calls = {}
+        self.returns = {}
+
+    def _record(self, name, args):
+        self.calls[name] = args
+        if name in self.returns:
+            return self.returns[name]
+        return FakeSolidFeature(name + "1")
+
+    def InsertProtrusionBlend2(self, *args):
+        return self._record("InsertProtrusionBlend2", args)
+
+    def InsertCutBlend(self, *args):
+        return self._record("InsertCutBlend", args)
+
+    def InsertRib(self, *args):
+        return self._record("InsertRib", args)
+
+    def InsertMultiFaceDraft(self, *args):
+        return self._record("InsertMultiFaceDraft", args)
+
+    def SimpleHole2(self, *args):
+        return self._record("SimpleHole2", args)
+
+    def HoleWizard5(self, *args):
+        return self._record("HoleWizard5", args)
+
+    def EditFreeze(self, position, name, flag):
+        return True
+
+
+class FakePartExtension(FakeExtension):
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+        self.selections = []
+
+    def SelectByID2(self, name, sel_type, x, y, z, append, mark, callout,
+                    options):
+        self.selections.append({"name": name, "type": sel_type, "mark": mark,
+                                "append": bool(append)})
+        return name not in self.owner.unselectable
+
+    def SelectByRay(self, x, y, z, dx, dy, dz, radius, sel_type, append,
+                    mark, options):
+        self.selections.append({"ray": (x, y, z), "type": sel_type,
+                                "mark": mark, "append": bool(append)})
+        return self.owner.rays_hit
+
+    def DeleteSelection2(self, options):
+        return True
+
+
+class FakeSolidDoc:
+    def __init__(self, face_count=6):
+        self.FeatureManager = RecordingFeatureManager(self)
+        self.Extension = FakePartExtension(self)
+        self.SelectionManager = FakeSelectionManager()
+        self.SketchManager = FakeSketchManager(None)
+        self.unselectable = set()
+        self.rays_hit = True
+        self.bodies = [FakeBody("Body1", face_count)]
+
+    def GetType(self):
+        return 1
+
+    def GetTitle(self):
+        return "Part1.SLDPRT"
+
+    def GetPathName(self):
+        return "C:/parts/Part1.SLDPRT"
+
+    def GetBodies2(self, body_type, visible_only):
+        return list(self.bodies)
+
+    def ClearSelection2(self, all_items):
+        return True
+
+    def EditRebuild3(self):
+        return True
+
+
+class FakeSolidAutomation(SolidWorksAutomation):
+    def __init__(self, doc=None):
+        super().__init__()
+        self.doc = doc or FakeSolidDoc()
+        self._sw_app = FakeSW()
+        self._connected = True
+        self.last_sketch = "Sketch1"
+        self.deleted_features = []
+
+    def get_active_doc(self):
+        return self.doc, None
+
+    def _find_last_sketch(self, doc):
+        return self.last_sketch
+
+    def _rename_feature_safe(self, doc, feat, requested):
+        feat.Name = requested
+        return requested, None
+
+    def _delete_feature_object(self, doc, feat, name, delete_absorbed=False):
+        self.deleted_features.append(name)
+        return True
+
+
+class SolidFeatureTests(unittest.TestCase):
+    def _automation(self):
+        return FakeSolidAutomation()
+
+    # --- loft ------------------------------------------------------------
+    def test_loft_requires_two_profiles(self):
+        automation = self._automation()
+        result = automation.create_loft(["Sketch1"])
+        self.assertFalse(result["success"])
+        self.assertIn("at least two profiles", result["message"])
+
+    def test_loft_selects_profiles_in_order_with_the_profile_mark(self):
+        automation = self._automation()
+        result = automation.create_loft(["Sketch1", "Sketch2", "Sketch3"])
+
+        self.assertTrue(result["success"], result["message"])
+        selections = automation.doc.Extension.selections
+        self.assertEqual([s["name"] for s in selections],
+                         ["Sketch1", "Sketch2", "Sketch3"])
+        self.assertEqual({s["mark"] for s in selections}, {1})
+        self.assertEqual([s["append"] for s in selections],
+                         [False, True, True])
+
+    def test_loft_marks_guide_curves_and_centerline_separately(self):
+        automation = self._automation()
+        automation.create_loft(["Sketch1", "Sketch2"],
+                               guide_curves=["Guide1"],
+                               centerline="Centerline1")
+        marks = {s["name"]: s["mark"]
+                 for s in automation.doc.Extension.selections}
+        self.assertEqual(marks["Sketch1"], 1)
+        self.assertEqual(marks["Guide1"], 2)
+        self.assertEqual(marks["Centerline1"], 4)
+
+    def test_loft_cut_uses_the_cut_blend_api(self):
+        automation = self._automation()
+        automation.create_loft(["Sketch1", "Sketch2"], cut=True)
+        self.assertIn("InsertCutBlend", automation.doc.FeatureManager.calls)
+        self.assertNotIn("InsertProtrusionBlend2",
+                         automation.doc.FeatureManager.calls)
+
+    def test_loft_converts_thin_thickness_to_meters(self):
+        automation = self._automation()
+        automation.create_loft(["Sketch1", "Sketch2"], thin=True,
+                               thin_thickness=3, unit="mm")
+        args = automation.doc.FeatureManager.calls["InsertProtrusionBlend2"]
+        self.assertTrue(args[10])
+        self.assertAlmostEqual(args[11], 0.003)
+
+    def test_loft_reports_an_unselectable_profile(self):
+        automation = self._automation()
+        automation.doc.unselectable.add("Sketch2")
+        result = automation.create_loft(["Sketch1", "Sketch2"])
+        self.assertFalse(result["success"])
+        self.assertIn("Could not select loft profile", result["message"])
+
+    def test_dead_loft_is_deleted_instead_of_reported_as_success(self):
+        automation = self._automation()
+        automation.doc.FeatureManager.returns["InsertProtrusionBlend2"] = (
+            FakeSolidFeature("Loft1", faces=0))
+        result = automation.create_loft(["Sketch1", "Sketch2"])
+        self.assertFalse(result["success"])
+        self.assertIn("DEAD feature", result["message"])
+        self.assertEqual(automation.deleted_features, ["Loft1"])
+
+    # --- rib -------------------------------------------------------------
+    def test_rib_uses_the_last_sketch_and_converts_thickness(self):
+        automation = self._automation()
+        result = automation.create_rib(thickness=4, unit="mm")
+        self.assertTrue(result["success"], result["message"])
+        args = automation.doc.FeatureManager.calls["InsertRib"]
+        self.assertAlmostEqual(args[2], 0.004)
+        self.assertEqual(result["data"]["sketch_name"], "Sketch1")
+
+    def test_rib_passes_the_draft_angle_in_radians(self):
+        automation = self._automation()
+        automation.create_rib(draft_angle=30)
+        args = automation.doc.FeatureManager.calls["InsertRib"]
+        self.assertTrue(args[5])
+        self.assertAlmostEqual(args[7], math.radians(30))
+
+    def test_rib_without_draft_reports_no_draft(self):
+        automation = self._automation()
+        automation.create_rib()
+        args = automation.doc.FeatureManager.calls["InsertRib"]
+        self.assertFalse(args[5])
+        self.assertAlmostEqual(args[7], 0.0)
+
+    def test_rib_reports_a_missing_sketch(self):
+        automation = self._automation()
+        automation.last_sketch = None
+        result = automation.create_rib()
+        self.assertFalse(result["success"])
+        self.assertIn("No rib sketch", result["message"])
+
+    # --- draft -----------------------------------------------------------
+    def test_draft_requires_a_neutral_reference(self):
+        automation = self._automation()
+        result = automation.apply_draft(3.0, face_names=["Face1"])
+        self.assertFalse(result["success"])
+        self.assertIn("neutral_plane", result["message"])
+
+    def test_draft_requires_faces(self):
+        automation = self._automation()
+        result = automation.apply_draft(3.0, neutral_plane="Top Plane")
+        self.assertFalse(result["success"])
+        self.assertIn("face_names", result["message"])
+
+    def test_draft_marks_the_neutral_plane_and_the_faces_apart(self):
+        automation = self._automation()
+        result = automation.apply_draft(5.0, neutral_plane="Top Plane",
+                                        face_names=["Face1", "Face2"])
+        self.assertTrue(result["success"], result["message"])
+        marks = {s["name"]: s["mark"]
+                 for s in automation.doc.Extension.selections
+                 if "name" in s}
+        self.assertEqual(marks["Top Plane"], 1)
+        self.assertEqual(marks["Face1"], 2)
+        self.assertEqual(marks["Face2"], 2)
+
+    def test_draft_angle_is_passed_in_radians(self):
+        automation = self._automation()
+        automation.apply_draft(7.0, neutral_plane="Top Plane",
+                               face_names=["Face1"])
+        args = automation.doc.FeatureManager.calls["InsertMultiFaceDraft"]
+        self.assertAlmostEqual(args[0], math.radians(7.0))
+
+    def test_draft_fails_when_no_face_could_be_selected(self):
+        automation = self._automation()
+        automation.doc.unselectable.add("Face1")
+        result = automation.apply_draft(3.0, neutral_plane="Top Plane",
+                                        face_names=["Face1"])
+        self.assertFalse(result["success"])
+        self.assertIn("No face to draft", result["message"])
+
+    # --- holes -----------------------------------------------------------
+    def test_blind_hole_requires_a_depth(self):
+        automation = self._automation()
+        result = automation.simple_hole(6, face_name="Face1")
+        self.assertFalse(result["success"])
+        self.assertIn("positive depth", result["message"])
+
+    def test_simple_hole_converts_diameter_and_depth(self):
+        automation = self._automation()
+        result = automation.simple_hole(6, depth=12, face_name="Face1",
+                                        unit="mm")
+        self.assertTrue(result["success"], result["message"])
+        args = automation.doc.FeatureManager.calls["SimpleHole2"]
+        self.assertAlmostEqual(args[0], 0.006)
+        self.assertAlmostEqual(args[6], 0.012)
+        self.assertEqual(args[4], 0)
+
+    def test_through_all_hole_uses_the_through_all_end_condition(self):
+        automation = self._automation()
+        automation.simple_hole(6, through_all=True, face_name="Face1")
+        args = automation.doc.FeatureManager.calls["SimpleHole2"]
+        self.assertEqual(args[4], 1)
+
+    def test_simple_hole_places_itself_with_a_ray(self):
+        automation = self._automation()
+        result = automation.simple_hole(
+            6, depth=5, unit="mm",
+            face_ray={"origin": [10, 20, 30], "direction": [0, 0, -1]})
+        self.assertTrue(result["success"], result["message"])
+        ray_selection = [s for s in automation.doc.Extension.selections
+                         if "ray" in s][0]
+        self.assertAlmostEqual(ray_selection["ray"][0], 0.010)
+        self.assertAlmostEqual(ray_selection["ray"][2], 0.030)
+
+    def test_simple_hole_needs_a_placement_reference(self):
+        automation = self._automation()
+        result = automation.simple_hole(6, depth=5)
+        self.assertFalse(result["success"])
+        self.assertIn("face_name or face_ray", result["message"])
+
+    def test_hole_wizard_requires_a_size(self):
+        automation = self._automation()
+        result = automation.hole_wizard(0, "", face_name="Face1")
+        self.assertFalse(result["success"])
+        self.assertIn("size is required", result["message"])
+
+    def test_hole_wizard_passes_the_table_indices_through(self):
+        automation = self._automation()
+        result = automation.hole_wizard(
+            2, "M6", end_type=1, standard_index=3, fastener_type_index=4,
+            face_name="Face1")
+        self.assertTrue(result["success"], result["message"])
+        args = automation.doc.FeatureManager.calls["HoleWizard5"]
+        self.assertEqual(args[0], 2)
+        self.assertEqual(args[1], 3)
+        self.assertEqual(args[2], 4)
+        self.assertEqual(args[3], "M6")
+        self.assertEqual(args[4], 1)
+        self.assertEqual(len(args), 27)
+
+    def test_dead_hole_wizard_feature_is_deleted(self):
+        automation = self._automation()
+        automation.doc.FeatureManager.returns["HoleWizard5"] = (
+            FakeSolidFeature("HoleWizard5" + "1", faces=0))
+        result = automation.hole_wizard(2, "M6", face_name="Face1")
+        self.assertFalse(result["success"])
+        self.assertIn("DEAD feature", result["message"])
+
+    def test_solid_feature_tools_are_registered_and_mutating(self):
+        names = {tool.name for tool in asyncio.run(list_tools())}
+        for tool in ("create_loft", "create_rib", "apply_draft",
+                     "simple_hole", "hole_wizard"):
+            self.assertIn(tool, names)
+            self.assertTrue(_is_effectively_mutating(tool, {}))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -55,6 +55,8 @@ class TransactionOperations:
         "validate_sweep_profile", "create_sweep_feature",
         "insert_component", "add_mate", "delete_mate", "set_component_fixed",
         "check_assembly_interference",
+        "create_loft", "create_rib", "apply_draft", "simple_hole",
+        "hole_wizard",
     }
 
     @staticmethod

@@ -1330,6 +1330,153 @@ async def list_tools() -> list[Tool]:
         ),
 
 
+
+        # -------------------- Loft / rib / draft / holes --------------------
+        Tool(
+            name="create_loft",
+            description="Loft between two or more profiles, or cut a loft "
+                        "through the model. Profile order is the loft order. "
+                        "A loft that produces no geometry is deleted instead "
+                        "of being reported as success.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "profiles": {
+                        "type": "array",
+                        "description": "Two or more profile sketches: names, or "
+                                       "{name, select_type} objects",
+                        "items": {}},
+                    "guide_curves": {"type": "array", "items": {},
+                                     "description": "Optional guide curves (sketches or edges)"},
+                    "centerline": {"description": "Optional centerline sketch"},
+                    "cut": {"type": "boolean", "default": False,
+                            "description": "Remove material instead of adding it"},
+                    "closed": {"type": "boolean", "default": False},
+                    "keep_tangency": {"type": "boolean", "default": False},
+                    "merge": {"type": "boolean", "default": True},
+                    "thin": {"type": "boolean", "default": False},
+                    "thin_thickness": {"type": "number", "default": 1.0},
+                    "guide_curve_influence": {"type": "integer", "default": 0},
+                    "feature_name": {"type": "string"},
+                    "auto_verify": {"type": "boolean", "default": True},
+                    "unit": {"type": "string"}
+                },
+                "required": ["profiles"]
+            }
+        ),
+        Tool(
+            name="create_rib",
+            description="Create a rib from an open profile sketch. An empty "
+                        "result almost always means the material direction is "
+                        "flipped: retry with reverse_material toggled.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "sketch_name": {"type": "string",
+                                    "description": "Rib sketch; last sketch if omitted"},
+                    "thickness": {"type": "number", "default": 2.0},
+                    "both_sides": {"type": "boolean", "default": False},
+                    "reverse_thickness": {"type": "boolean", "default": False},
+                    "reverse_material": {"type": "boolean", "default": False},
+                    "draft_angle": {"type": "number", "default": 0.0,
+                                    "description": "Draft angle in degrees"},
+                    "draft_outward": {"type": "boolean", "default": False},
+                    "normal_to_sketch": {"type": "boolean", "default": True},
+                    "draft_from_wall": {"type": "boolean", "default": False},
+                    "feature_name": {"type": "string"},
+                    "auto_verify": {"type": "boolean", "default": True},
+                    "unit": {"type": "string"}
+                },
+                "required": []
+            }
+        ),
+        Tool(
+            name="apply_draft",
+            description="Apply a neutral-plane draft to selected faces. The "
+                        "neutral plane and the faces to draft are separate "
+                        "selections: give one neutral reference and one or "
+                        "more faces.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "angle": {"type": "number", "default": 3.0,
+                              "description": "Draft angle in degrees"},
+                    "neutral_plane": {"type": "string",
+                                      "description": "Name of the neutral plane or face"},
+                    "neutral_plane_ray": {"type": "object",
+                                          "additionalProperties": True,
+                                          "description": 'Ray as {"origin": [x, y, z], "direction": [x, y, z], "radius": r} in user units; the hit point is also the placement point.'},
+                    "face_names": {"type": "array", "items": {"type": "string"}},
+                    "face_rays": {"type": "array", "items": {"type": "object",
+                                                             "additionalProperties": True}},
+                    "reverse": {"type": "boolean", "default": False},
+                    "edge_draft": {"type": "boolean", "default": False},
+                    "feature_name": {"type": "string"},
+                    "auto_verify": {"type": "boolean", "default": True},
+                    "unit": {"type": "string"}
+                },
+                "required": []
+            }
+        ),
+        Tool(
+            name="simple_hole",
+            description="Cut a plain cylindrical hole into a face. A face_ray "
+                        "both picks the face and positions the hole: the ray "
+                        "hit point becomes the hole centre. Prefer this over "
+                        "hole_wizard unless a fastener standard is needed.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "diameter": {"type": "number"},
+                    "depth": {"type": "number",
+                              "description": "Blind depth; ignored when through_all"},
+                    "through_all": {"type": "boolean", "default": False},
+                    "face_name": {"type": "string"},
+                    "face_ray": {"type": "object", "additionalProperties": True,
+                                 "description": 'Ray as {"origin": [x, y, z], "direction": [x, y, z], "radius": r} in user units; the hit point is also the placement point.'},
+                    "reverse": {"type": "boolean", "default": False},
+                    "feature_name": {"type": "string"},
+                    "auto_verify": {"type": "boolean", "default": True},
+                    "unit": {"type": "string"}
+                },
+                "required": ["diameter"]
+            }
+        ),
+        Tool(
+            name="hole_wizard",
+            description="Create a Hole Wizard feature driven by a fastener "
+                        "standard. The standard/fastener/size indices come "
+                        "from the installed hole tables and differ between "
+                        "SolidWorks versions, so they are passed through as "
+                        "raw swWzd* enum values. A wrong combination yields a "
+                        "feature with no geometry, which is then deleted.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "hole_type": {"type": "integer",
+                                  "description": "swWzdGeneralHoleTypes_e value"},
+                    "size": {"type": "string",
+                             "description": "Size designation from the hole table, e.g. 'M6'"},
+                    "end_type": {"type": "integer", "default": 0,
+                                 "description": "swEndConditions_e for the hole depth"},
+                    "standard_index": {"type": "integer", "default": 0},
+                    "fastener_type_index": {"type": "integer", "default": 0},
+                    "diameter": {"type": "number"},
+                    "depth": {"type": "number"},
+                    "face_name": {"type": "string"},
+                    "face_ray": {"type": "object", "additionalProperties": True,
+                                 "description": 'Ray as {"origin": [x, y, z], "direction": [x, y, z], "radius": r} in user units; the hit point is also the placement point.'},
+                    "sketch_name": {"type": "string",
+                                    "description": "Existing sketch whose points position the holes"},
+                    "thread_class": {"type": "string"},
+                    "reverse": {"type": "boolean", "default": False},
+                    "feature_name": {"type": "string"},
+                    "auto_verify": {"type": "boolean", "default": True},
+                    "unit": {"type": "string"}
+                },
+                "required": ["hole_type", "size"]
+            }
+        ),
         # -------------------- Assembly --------------------
         Tool(
             name="insert_component",
@@ -2679,6 +2826,65 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 arguments.get("force", False))
 
 
+
+        # -------------------- Loft / rib / draft / holes --------------------
+        elif name == "create_loft":
+            result = sw_automation.create_loft(
+                arguments.get("profiles"), arguments.get("guide_curves"),
+                arguments.get("centerline"), arguments.get("cut", False),
+                arguments.get("closed", False),
+                arguments.get("keep_tangency", False),
+                arguments.get("merge", True), arguments.get("thin", False),
+                arguments.get("thin_thickness", 1.0),
+                arguments.get("guide_curve_influence", 0),
+                arguments.get("feature_name"),
+                arguments.get("auto_verify", True), arguments.get("unit"))
+
+        elif name == "create_rib":
+            result = sw_automation.create_rib(
+                arguments.get("sketch_name"), arguments.get("thickness", 2.0),
+                arguments.get("both_sides", False),
+                arguments.get("reverse_thickness", False),
+                arguments.get("reverse_material", False),
+                arguments.get("draft_angle", 0.0),
+                arguments.get("draft_outward", False),
+                arguments.get("normal_to_sketch", True),
+                arguments.get("draft_from_wall", False),
+                arguments.get("feature_name"),
+                arguments.get("auto_verify", True), arguments.get("unit"))
+
+        elif name == "apply_draft":
+            result = sw_automation.apply_draft(
+                arguments.get("angle", 3.0), arguments.get("neutral_plane"),
+                arguments.get("neutral_plane_ray"),
+                arguments.get("face_names"), arguments.get("face_rays"),
+                arguments.get("reverse", False),
+                arguments.get("edge_draft", False),
+                arguments.get("feature_name"),
+                arguments.get("auto_verify", True), arguments.get("unit"))
+
+        elif name == "simple_hole":
+            result = sw_automation.simple_hole(
+                arguments.get("diameter"), arguments.get("depth"),
+                arguments.get("through_all", False),
+                arguments.get("face_name"), arguments.get("face_ray"),
+                arguments.get("reverse", False),
+                arguments.get("feature_name"),
+                arguments.get("auto_verify", True), arguments.get("unit"))
+
+        elif name == "hole_wizard":
+            result = sw_automation.hole_wizard(
+                arguments.get("hole_type"), arguments.get("size"),
+                arguments.get("end_type", 0),
+                arguments.get("standard_index", 0),
+                arguments.get("fastener_type_index", 0),
+                arguments.get("diameter"), arguments.get("depth"),
+                arguments.get("face_name"), arguments.get("face_ray"),
+                arguments.get("sketch_name"),
+                arguments.get("thread_class", ""),
+                arguments.get("reverse", False),
+                arguments.get("feature_name"),
+                arguments.get("auto_verify", True), arguments.get("unit"))
         # -------------------- Assembly --------------------
         elif name == "insert_component":
             result = sw_automation.insert_component(
