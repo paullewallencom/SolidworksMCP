@@ -67,6 +67,8 @@ class TransactionOperations:
         "create_edge_flange", "set_flat_pattern",
         "export_flat_pattern", "get_sheet_metal_info",
         "export_manufacturing_package",
+        "search_documents", "list_document_references",
+        "find_where_used",
         "insert_drawing_view", "insert_standard_views", "insert_section_view",
         "insert_detail_view", "list_drawing_views", "set_view_scale",
         "insert_model_annotations", "insert_bom_table",

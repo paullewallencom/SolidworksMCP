@@ -1675,6 +1675,27 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             result = sw_automation.get_sheet_metal_info(
                 arguments.get("unit"))
 
+        # -------------------- Document references --------------------
+        elif name == "search_documents":
+            result = sw_automation.search_documents(
+                arguments.get("directory"),
+                arguments.get("pattern"),
+                arguments.get("doc_types"),
+                arguments.get("recursive", True),
+                arguments.get("limit", 500))
+
+        elif name == "list_document_references":
+            result = sw_automation.list_document_references(
+                arguments.get("filepath"))
+
+        elif name == "find_where_used":
+            result = sw_automation.find_where_used(
+                arguments.get("filepath"),
+                arguments.get("directory"),
+                arguments.get("recursive", True),
+                arguments.get("include_drawings", True),
+                arguments.get("limit", 500))
+
         # -------------------- Manufacturing package --------------------
         elif name == "export_manufacturing_package":
             result = sw_automation.export_manufacturing_package(

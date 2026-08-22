@@ -7543,3 +7543,325 @@ class ManufacturingPackageTests(unittest.TestCase):
         self.assertIn("export_manufacturing_package", names)
         self.assertTrue(
             _is_effectively_mutating("export_manufacturing_package", {}))
+
+
+# ============================================================================
+# Document search and references
+# ============================================================================
+
+class ReferenceApp:
+    """SolidWorks application that answers dependency queries from a map."""
+
+    def __init__(self, dependencies=None):
+        # {path: [(name, referenced path), ...]}
+        self.dependencies = dependencies or {}
+        self.queried = []
+        self.fail = set()
+
+    def GetDocumentDependencies2(self, document, traverse, search,
+                                 read_only_info):
+        self.queried.append((document, traverse, search, read_only_info))
+        key = os.path.normcase(os.path.abspath(document))
+        if key in self.fail:
+            raise RuntimeError("could not read the file")
+        flat = []
+        for name, path in self.dependencies.get(key, []):
+            flat.extend([name, path])
+        return tuple(flat) if flat else None
+
+
+class ReferenceDoc:
+    def __init__(self, path):
+        self.path = path
+
+    def GetPathName(self):
+        return self.path
+
+    def GetTitle(self):
+        return os.path.basename(self.path)
+
+
+class FakeReferenceAutomation(SolidWorksAutomation):
+    def __init__(self, app, active_path=None):
+        super().__init__()
+        self._sw_app = app
+        self._connected = True
+        self.active_path = active_path
+
+    def get_active_doc(self):
+        if self.active_path is None:
+            return None, self._result(False, "No document open", 1)
+        return ReferenceDoc(self.active_path), None
+
+
+class DocumentSearchTests(unittest.TestCase):
+    @contextmanager
+    def _tree(self):
+        """A folder with a part, an assembly, a drawing and a sub-folder."""
+        with tempfile.TemporaryDirectory() as root:
+            paths = {}
+            for name in ("Plate.SLDPRT", "Frame.SLDASM", "Frame.SLDDRW",
+                         "notes.txt", "~$Frame.SLDASM"):
+                path = os.path.join(root, name)
+                Path(path).write_text(name)
+                paths[name] = path
+            nested = os.path.join(root, "sub")
+            os.makedirs(nested)
+            deep = os.path.join(nested, "Pin.SLDPRT")
+            Path(deep).write_text("Pin")
+            paths["Pin.SLDPRT"] = deep
+            yield root, paths
+
+    def _automation(self, dependencies=None, active_path=None):
+        return FakeReferenceAutomation(ReferenceApp(dependencies),
+                                       active_path)
+
+    # --- search ----------------------------------------------------------
+    def test_search_rejects_a_path_that_is_not_a_folder(self):
+        result = self._automation().search_documents("C:/no/such/folder")
+        self.assertFalse(result["success"])
+        self.assertIn("Not a folder", result["message"])
+
+    def test_search_rejects_an_unknown_document_type(self):
+        with self._tree() as (root, paths):
+            result = self._automation().search_documents(
+                root, doc_types=["part", "weldment"])
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown doc_types ['weldment']", result["message"])
+
+    def test_search_finds_solidworks_files_and_ignores_the_rest(self):
+        with self._tree() as (root, paths):
+            result = self._automation().search_documents(root)
+
+            self.assertTrue(result["success"], result["message"])
+            files = {d["file"] for d in result["data"]["documents"]}
+            self.assertEqual(files, {"Plate.SLDPRT", "Frame.SLDASM",
+                                     "Frame.SLDDRW", "Pin.SLDPRT"})
+
+    def test_search_skips_the_backup_copies_solidworks_leaves_behind(self):
+        with self._tree() as (root, paths):
+            result = self._automation().search_documents(root)
+            for document in result["data"]["documents"]:
+                self.assertFalse(document["file"].startswith("~$"))
+
+    def test_search_can_stay_out_of_sub_folders(self):
+        with self._tree() as (root, paths):
+            result = self._automation().search_documents(root,
+                                                         recursive=False)
+            files = {d["file"] for d in result["data"]["documents"]}
+            self.assertNotIn("Pin.SLDPRT", files)
+
+    def test_search_filters_by_document_type(self):
+        with self._tree() as (root, paths):
+            result = self._automation().search_documents(
+                root, doc_types=["assembly"])
+            files = {d["file"] for d in result["data"]["documents"]}
+            self.assertEqual(files, {"Frame.SLDASM"})
+
+    def test_search_filters_by_name_fragment_case_insensitively(self):
+        with self._tree() as (root, paths):
+            result = self._automation().search_documents(root,
+                                                         pattern="fra")
+            files = {d["file"] for d in result["data"]["documents"]}
+            self.assertEqual(files, {"Frame.SLDASM", "Frame.SLDDRW"})
+
+    def test_search_reports_the_kind_of_each_document(self):
+        with self._tree() as (root, paths):
+            result = self._automation().search_documents(root)
+            kinds = {d["file"]: d["kind"]
+                     for d in result["data"]["documents"]}
+            self.assertEqual(kinds["Plate.SLDPRT"], "part")
+            self.assertEqual(kinds["Frame.SLDASM"], "assembly")
+            self.assertEqual(kinds["Frame.SLDDRW"], "drawing")
+
+    def test_search_says_when_the_scan_hit_its_limit(self):
+        with self._tree() as (root, paths):
+            result = self._automation().search_documents(root, limit=2)
+            self.assertTrue(result["data"]["truncated"])
+            self.assertIn("scan stopped at 2 files", result["message"])
+
+
+class DocumentReferenceTests(unittest.TestCase):
+    @contextmanager
+    def _project(self, missing_pin=False):
+        """An assembly referencing two parts, plus its drawing."""
+        with tempfile.TemporaryDirectory() as root:
+            def make(name):
+                path = os.path.join(root, name)
+                Path(path).write_text(name)
+                return path
+
+            plate = make("Plate.SLDPRT")
+            pin = os.path.join(root, "Pin.SLDPRT")
+            if not missing_pin:
+                Path(pin).write_text("Pin")
+            assembly = make("Frame.SLDASM")
+            drawing = make("Frame.SLDDRW")
+
+            key = lambda p: os.path.normcase(os.path.abspath(p))
+            dependencies = {
+                key(assembly): [("Plate-1", plate), ("Pin-1", pin)],
+                key(drawing): [("Frame", assembly)],
+            }
+            yield (root, {"plate": plate, "pin": pin,
+                          "assembly": assembly, "drawing": drawing},
+                   dependencies)
+
+    def _automation(self, dependencies, active_path=None):
+        return FakeReferenceAutomation(ReferenceApp(dependencies),
+                                       active_path)
+
+    # --- references out --------------------------------------------------
+    def test_references_reports_an_unsaved_active_document(self):
+        automation = FakeReferenceAutomation(ReferenceApp(), active_path="")
+        result = automation.list_document_references()
+        self.assertFalse(result["success"])
+        self.assertIn("never been saved", result["message"])
+
+    def test_references_rejects_a_file_that_is_not_there(self):
+        result = self._automation({}).list_document_references(
+            "C:/no/such/Part.SLDPRT")
+        self.assertFalse(result["success"])
+        self.assertIn("File not found", result["message"])
+
+    def test_references_lists_what_an_assembly_uses(self):
+        with self._project() as (root, files, dependencies):
+            result = self._automation(dependencies).list_document_references(
+                files["assembly"])
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertEqual(result["data"]["count"], 2)
+            self.assertEqual(result["data"]["by_kind"], {"part": 2})
+            self.assertEqual(
+                [r["name"] for r in result["data"]["references"]],
+                ["Plate-1", "Pin-1"])
+
+    def test_references_names_the_files_that_are_missing_from_disk(self):
+        with self._project(missing_pin=True) as (root, files, dependencies):
+            result = self._automation(dependencies).list_document_references(
+                files["assembly"])
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertEqual([r["file"] for r in result["data"]["missing"]],
+                             ["Pin.SLDPRT"])
+            self.assertIn("1 MISSING from disk", result["message"])
+
+    def test_references_falls_back_to_the_active_document(self):
+        with self._project() as (root, files, dependencies):
+            automation = self._automation(dependencies, files["assembly"])
+            result = automation.list_document_references()
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertEqual(result["data"]["document"], files["assembly"])
+
+    def test_references_reads_the_file_without_opening_it(self):
+        with self._project() as (root, files, dependencies):
+            automation = self._automation(dependencies)
+            automation.list_document_references(files["assembly"])
+
+            document, traverse, search, read_only = \
+                automation._sw_app.queried[0]
+            self.assertEqual(document, files["assembly"])
+            self.assertTrue(traverse)
+            self.assertFalse(read_only)
+
+    def test_references_survives_a_file_it_cannot_read(self):
+        with self._project() as (root, files, dependencies):
+            automation = self._automation(dependencies)
+            automation._sw_app.fail.add(
+                os.path.normcase(os.path.abspath(files["assembly"])))
+            result = automation.list_document_references(files["assembly"])
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertEqual(result["data"]["count"], 0)
+
+    # --- references in ---------------------------------------------------
+    def test_where_used_finds_the_assembly_that_holds_the_part(self):
+        with self._project() as (root, files, dependencies):
+            result = self._automation(dependencies).find_where_used(
+                files["plate"])
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertEqual([p["file"] for p in result["data"]["assemblies"]],
+                             ["Frame.SLDASM"])
+            self.assertEqual(result["data"]["drawings"], [])
+
+    def test_where_used_finds_the_drawing_of_an_assembly(self):
+        with self._project() as (root, files, dependencies):
+            result = self._automation(dependencies).find_where_used(
+                files["assembly"])
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertEqual([p["file"] for p in result["data"]["drawings"]],
+                             ["Frame.SLDDRW"])
+
+    def test_where_used_can_leave_drawings_out(self):
+        with self._project() as (root, files, dependencies):
+            automation = self._automation(dependencies)
+            result = automation.find_where_used(files["assembly"],
+                                                include_drawings=False)
+
+            self.assertEqual(result["data"]["count"], 0)
+            self.assertNotIn("drawing(s)", result["message"])
+
+    def test_where_used_reports_a_part_nothing_uses(self):
+        with self._project() as (root, files, dependencies):
+            orphan = os.path.join(root, "Spare.SLDPRT")
+            Path(orphan).write_text("Spare")
+            result = self._automation(dependencies).find_where_used(orphan)
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertEqual(result["data"]["used_by"], [])
+            self.assertIn("0 assembly/assemblies", result["message"])
+
+    def test_where_used_does_not_report_the_document_as_using_itself(self):
+        with self._project() as (root, files, dependencies):
+            result = self._automation(dependencies).find_where_used(
+                files["assembly"])
+            self.assertNotIn(files["assembly"],
+                             [p["path"] for p in result["data"]["used_by"]])
+
+    def test_where_used_records_the_name_the_parent_uses(self):
+        with self._project() as (root, files, dependencies):
+            result = self._automation(dependencies).find_where_used(
+                files["plate"])
+            self.assertEqual(result["data"]["used_by"][0]["reference_name"],
+                             "Plate-1")
+
+    def test_where_used_scans_the_documents_own_folder_by_default(self):
+        with self._project() as (root, files, dependencies):
+            result = self._automation(dependencies).find_where_used(
+                files["plate"])
+            self.assertEqual(result["data"]["directory"], root)
+
+    def test_where_used_rejects_a_scan_folder_that_is_not_there(self):
+        with self._project() as (root, files, dependencies):
+            result = self._automation(dependencies).find_where_used(
+                files["plate"], directory="C:/no/such/folder")
+        self.assertFalse(result["success"])
+        self.assertIn("Not a folder", result["message"])
+
+    def test_where_used_lists_the_files_it_could_not_read(self):
+        with self._project() as (root, files, dependencies):
+            automation = self._automation(dependencies)
+            automation._sw_app.fail.add(
+                os.path.normcase(os.path.abspath(files["drawing"])))
+            result = automation.find_where_used(files["plate"])
+
+            self.assertEqual([os.path.basename(p)
+                              for p in result["data"]["unreadable"]],
+                             ["Frame.SLDDRW"])
+
+    def test_where_used_says_when_the_scan_hit_its_limit(self):
+        with self._project() as (root, files, dependencies):
+            result = self._automation(dependencies).find_where_used(
+                files["plate"], limit=1)
+            self.assertTrue(result["data"]["truncated"])
+            self.assertIn("scan stopped at 1 files", result["message"])
+
+    def test_reference_tools_are_registered_and_read_only(self):
+        names = {tool.name for tool in asyncio.run(list_tools())}
+        for tool in ("search_documents", "list_document_references",
+                     "find_where_used"):
+            self.assertIn(tool, names)
+            self.assertFalse(_is_effectively_mutating(tool, {}), tool)
