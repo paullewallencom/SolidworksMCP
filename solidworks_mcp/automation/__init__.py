@@ -22,6 +22,7 @@ from .assembly import AssemblyOperations
 from .solid_features import SolidFeatureOperations
 from .drawings import DrawingOperations
 from .sheet_metal import SheetMetalOperations
+from .manufacturing import ManufacturingOperations
 
 
 # MoreFeatureOperations precedes FeatureOperations so its improved
@@ -35,7 +36,8 @@ class SolidWorksAutomation(_BaseAutomation, DocumentOperations,
                            ViewOperations, ConfigPropertiesOperations,
                            AssemblyOperations, SolidFeatureOperations,
                            DrawingOperations,
-                           SheetMetalOperations):
+                           SheetMetalOperations,
+                           ManufacturingOperations):
     """
     Complete SolidWorks automation class
 
@@ -80,4 +82,5 @@ __all__ = [
     "SolidFeatureOperations",
     "DrawingOperations",
     "SheetMetalOperations",
+    "ManufacturingOperations",
 ]

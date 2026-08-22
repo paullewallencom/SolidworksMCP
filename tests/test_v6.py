@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
+from solidworks_mcp.constants import SwErrors
 from solidworks_mcp.automation import SolidWorksAutomation
 from solidworks_mcp.automation.com_utils import (
     ComAdapter, _SW_MAIN_WINDOW_CACHE, _cached_sldworks_main,
@@ -7108,3 +7109,437 @@ class SheetMetalTests(unittest.TestCase):
         self.assertIn("get_sheet_metal_info", names)
         self.assertFalse(_is_effectively_mutating("get_sheet_metal_info", {}))
 
+
+
+# ============================================================================
+# Manufacturing package
+# ============================================================================
+
+class PackagingComponent:
+    def __init__(self, name, path, suppressed=False):
+        self.name = name
+        self.path = path
+        self.suppressed = suppressed
+
+    def Name2(self):
+        return self.name
+
+    def GetPathName(self):
+        return self.path
+
+    def GetSuppression(self):
+        return 0 if self.suppressed else 2
+
+    def ReferencedConfiguration(self):
+        return "Default"
+
+    def IsFixed(self):
+        return True
+
+    def Visible(self):
+        return 1
+
+
+class PackagingDoc:
+    """Stands in for any document a package export activates."""
+
+    def __init__(self, path, doc_type=1, sheet_metal=False, sheets=None,
+                 components=None, writes=True):
+        self.path = path
+        self.doc_type = doc_type
+        self.sheet_metal = sheet_metal
+        self.sheets = list(sheets or [])
+        self.components = list(components or [])
+        self.writes = writes
+        self.Extension = self
+
+    def GetType(self):
+        return self.doc_type
+
+    def GetPathName(self):
+        return self.path
+
+    def GetTitle(self):
+        return os.path.basename(self.path)
+
+    def GetSheetNames(self):
+        return list(self.sheets)
+
+    def GetComponents(self, top_level_only):
+        return list(self.components)
+
+    def SaveAs(self, filepath, version, options, data, errors, warnings):
+        if self.writes:
+            Path(filepath).write_text(f"{self.path}\n")
+        return True
+
+
+class PackagingApp:
+    def __init__(self, owner):
+        self.owner = owner
+        self.activated = []
+        self.closed = []
+        self.pdf_sheets = []
+
+    def GetDocuments(self):
+        return [self.owner.documents[path]
+                for path in self.owner.open_paths
+                if path in self.owner.documents]
+
+    def ActivateDoc3(self, title, preferences, option, errors):
+        self.activated.append(title)
+        for path in self.owner.open_paths:
+            if os.path.basename(path) == title.lower():
+                self.owner.active_path = path
+        return None
+
+    def CloseDoc(self, title):
+        self.closed.append(title)
+        for path in list(self.owner.open_paths):
+            if os.path.basename(path) == title:
+                self.owner.open_paths.remove(path)
+        return None
+
+    def GetExportFileData(self, file_type):
+        return PackagingPdfData(self)
+
+
+class PackagingPdfData:
+    def __init__(self, app):
+        self.app = app
+
+    def SetSheets(self, which, sheets):
+        # SetSheets is handed a COM SAFEARRAY, not a Python list.
+        self.app.pdf_sheets.append(
+            (which, list(getattr(sheets, "value", sheets))))
+        return True
+
+
+class FakePackagingAutomation(SolidWorksAutomation):
+    """Automation whose active document follows the activation calls."""
+
+    def __init__(self, documents, active_path):
+        super().__init__()
+        self.documents = {os.path.normcase(os.path.abspath(p)): d
+                          for p, d in documents.items()}
+        self.open_paths = [os.path.normcase(os.path.abspath(active_path))]
+        self.active_path = os.path.normcase(os.path.abspath(active_path))
+        self._sw_app = PackagingApp(self)
+        self._connected = True
+        self.exported = []
+        self.flat_patterns = []
+        self.step_writes = True
+
+    # --- plumbing the package export leans on ---------------------------
+    def get_active_doc(self):
+        return self.documents[self.active_path], None
+
+    def open_document(self, filepath):
+        key = os.path.normcase(os.path.abspath(filepath))
+        if key not in self.documents:
+            return self._result(False, f"File not found: {filepath}", 2)
+        self.open_paths.append(key)
+        self.active_path = key
+        return self._result(True, "Opened", SwErrors.swSuccess)
+
+    # --- the exports the package delegates to ---------------------------
+    def export_file(self, filepath):
+        self.exported.append(filepath)
+        if self.step_writes:
+            Path(filepath).write_text("ISO-10303-21;\n")
+        return self._result(True, "Exported", SwErrors.swSuccess,
+                            {"path": filepath})
+
+    def export_flat_pattern(self, filepath, remove_bends=False,
+                            overwrite=True):  # noqa: D401
+        self.flat_patterns.append(filepath)
+        doc = self.documents[self.active_path]
+        if not doc.sheet_metal:
+            return self._result(False, "not a sheet metal part",
+                                SwErrors.swInvalidInput)
+        Path(filepath).write_text("0\nSECTION\n")
+        return self._result(True, "Exported", SwErrors.swSuccess,
+                            {"path": filepath})
+
+    def _is_sheet_metal(self, doc):
+        return bool(doc.sheet_metal)
+
+    def get_material(self, configuration=""):
+        return self._result(True, "Material", SwErrors.swSuccess,
+                            {"material": "1.0038 (S235JR)"})
+
+    def get_mass_properties(self, unit=None):
+        return self._result(True, "Mass", SwErrors.swSuccess,
+                            {"mass_kg": 1.25})
+
+
+class ManufacturingPackageTests(unittest.TestCase):
+    @contextmanager
+    def _workspace(self, sheet_metal=False, with_drawing=False,
+                   components=None):
+        with tempfile.TemporaryDirectory() as root:
+            part_path = os.path.join(root, "Bracket.SLDPRT")
+            Path(part_path).write_text("part")
+            documents = {part_path: PackagingDoc(part_path,
+                                                 sheet_metal=sheet_metal)}
+            if with_drawing:
+                drawing_path = os.path.join(root, "Bracket.SLDDRW")
+                Path(drawing_path).write_text("drawing")
+                documents[drawing_path] = PackagingDoc(
+                    drawing_path, doc_type=3, sheets=["Sheet1", "Sheet2"])
+            automation = FakePackagingAutomation(documents, part_path)
+            yield automation, root, os.path.join(root, "out")
+
+    def _assembly(self, root, parts, suppressed=()):
+        """An assembly document plus its part documents, keyed by path."""
+        assembly_path = os.path.join(root, "Frame.SLDASM")
+        Path(assembly_path).write_text("assembly")
+        documents = {}
+        components = []
+        for index, name in enumerate(parts, start=1):
+            part_path = os.path.join(root, f"{name}.SLDPRT")
+            Path(part_path).write_text("part")
+            documents[part_path] = PackagingDoc(part_path)
+            components.append(PackagingComponent(
+                f"{name}-1", part_path, suppressed=name in suppressed))
+        documents[assembly_path] = PackagingDoc(
+            assembly_path, doc_type=2, components=components)
+        return assembly_path, documents
+
+    # --- guards ----------------------------------------------------------
+    def test_package_requires_a_saved_document(self):
+        with self._workspace() as (automation, root, output):
+            automation.documents[automation.active_path].path = ""
+            result = automation.export_manufacturing_package(output)
+        self.assertFalse(result["success"])
+        self.assertIn("needs a saved document", result["message"])
+
+    def test_package_rejects_an_unknown_format(self):
+        with self._workspace() as (automation, root, output):
+            result = automation.export_manufacturing_package(
+                output, formats=["step", "iges"])
+        self.assertFalse(result["success"])
+        self.assertIn("Unknown format(s) ['iges']", result["message"])
+
+    # --- a single part ---------------------------------------------------
+    def test_a_plain_part_yields_a_step_and_a_manifest(self):
+        with self._workspace() as (automation, root, output):
+            result = automation.export_manufacturing_package(output)
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertTrue(os.path.exists(
+                os.path.join(output, "Bracket.step")))
+            manifest = json.loads(
+                Path(result["data"]["manifest"]).read_text())
+            self.assertEqual(manifest["items"][0]["name"], "Bracket")
+            self.assertEqual(manifest["items"][0]["material"],
+                             "1.0038 (S235JR)")
+            self.assertFalse(manifest["items"][0]["sheet_metal"])
+
+    def test_a_sheet_metal_part_also_yields_a_flat_pattern(self):
+        with self._workspace(sheet_metal=True) as (automation, root, output):
+            result = automation.export_manufacturing_package(output)
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertTrue(os.path.exists(os.path.join(output,
+                                                        "Bracket.dxf")))
+            formats = {f["format"] for f in result["data"]["items"][0]["files"]}
+            self.assertEqual(formats, {"step", "dxf"})
+
+    def test_a_plain_part_produces_no_flat_pattern(self):
+        with self._workspace() as (automation, root, output):
+            automation.export_manufacturing_package(output)
+        self.assertEqual(automation.flat_patterns, [])
+
+    def test_formats_restrict_what_is_written(self):
+        with self._workspace(sheet_metal=True) as (automation, root, output):
+            result = automation.export_manufacturing_package(
+                output, formats=["dxf"])
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertFalse(os.path.exists(os.path.join(output,
+                                                         "Bracket.step")))
+            self.assertTrue(os.path.exists(os.path.join(output,
+                                                        "Bracket.dxf")))
+
+    def test_an_existing_file_is_kept_unless_overwrite_is_set(self):
+        with self._workspace() as (automation, root, output):
+            os.makedirs(output)
+            step = os.path.join(output, "Bracket.step")
+            Path(step).write_text("older export")
+            result = automation.export_manufacturing_package(output)
+
+            self.assertEqual(Path(step).read_text(), "older export")
+            self.assertIn("Bracket.step exists and overwrite is False",
+                          result["data"]["warnings"])
+
+    def test_overwrite_replaces_an_existing_file(self):
+        with self._workspace() as (automation, root, output):
+            os.makedirs(output)
+            step = os.path.join(output, "Bracket.step")
+            Path(step).write_text("older export")
+            automation.export_manufacturing_package(output, overwrite=True)
+            self.assertNotEqual(Path(step).read_text(), "older export")
+
+    def test_a_step_that_never_appears_is_reported_as_missing(self):
+        with self._workspace() as (automation, root, output):
+            automation.step_writes = False
+            result = automation.export_manufacturing_package(output)
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["data"]["files_written"], 0)
+        self.assertIn("Bracket.step was not written",
+                      result["data"]["warnings"])
+
+    # --- drawings --------------------------------------------------------
+    def test_the_drawing_beside_the_part_becomes_a_pdf(self):
+        with self._workspace(with_drawing=True) as (automation, root, output):
+            result = automation.export_manufacturing_package(output)
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertTrue(os.path.exists(os.path.join(output,
+                                                        "Bracket.pdf")))
+            self.assertEqual(result["data"]["items"][0]["drawing"],
+                             os.path.join(root, "Bracket.SLDDRW"))
+
+    def test_per_sheet_pdf_writes_one_file_for_each_sheet(self):
+        with self._workspace(with_drawing=True) as (automation, root, output):
+            automation.export_manufacturing_package(output,
+                                                    per_sheet_pdf=True)
+
+            self.assertTrue(os.path.exists(
+                os.path.join(output, "Bracket_Sheet1.pdf")))
+            self.assertTrue(os.path.exists(
+                os.path.join(output, "Bracket_Sheet2.pdf")))
+        self.assertEqual([sheets for _, sheets in automation._sw_app.pdf_sheets],
+                         [["Sheet1"], ["Sheet2"]])
+
+    def test_drawings_can_be_left_out(self):
+        with self._workspace(with_drawing=True) as (automation, root, output):
+            automation.export_manufacturing_package(output,
+                                                    include_drawings=False)
+            self.assertFalse(os.path.exists(os.path.join(output,
+                                                         "Bracket.pdf")))
+
+    def test_an_active_drawing_packages_only_itself(self):
+        with self._workspace(with_drawing=True) as (automation, root, output):
+            automation.active_path = os.path.normcase(
+                os.path.join(root, "Bracket.SLDDRW"))
+            automation.open_paths.append(automation.active_path)
+            result = automation.export_manufacturing_package(output)
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertEqual(len(result["data"]["items"]), 1)
+            self.assertEqual(result["data"]["items"][0]["kind"], "drawing")
+            self.assertFalse(os.path.exists(os.path.join(output,
+                                                         "Bracket.step")))
+
+    # --- assemblies ------------------------------------------------------
+    def test_an_assembly_packages_itself_and_every_component(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, documents = self._assembly(root, ["Plate", "Pin"])
+            automation = FakePackagingAutomation(documents, path)
+            output = os.path.join(root, "out")
+            result = automation.export_manufacturing_package(output)
+
+            self.assertTrue(result["success"], result["message"])
+            kinds = [item["kind"] for item in result["data"]["items"]]
+            self.assertEqual(kinds, ["assembly", "part", "part"])
+            for name in ("Frame", "Plate", "Pin"):
+                self.assertTrue(os.path.exists(
+                    os.path.join(output, f"{name}.step")), name)
+
+    def test_a_suppressed_component_is_not_manufactured(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, documents = self._assembly(root, ["Plate", "Pin"],
+                                             suppressed={"Pin"})
+            automation = FakePackagingAutomation(documents, path)
+            output = os.path.join(root, "out")
+            automation.export_manufacturing_package(output)
+
+            self.assertFalse(os.path.exists(os.path.join(output, "Pin.step")))
+
+    def test_a_component_used_twice_is_exported_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, documents = self._assembly(root, ["Plate"])
+            assembly = documents[path]
+            assembly.components.append(PackagingComponent(
+                "Plate-2", os.path.join(root, "Plate.SLDPRT")))
+            automation = FakePackagingAutomation(documents, path)
+            result = automation.export_manufacturing_package(
+                os.path.join(root, "out"))
+
+            sources = [item["source"] for item in result["data"]["items"]]
+            self.assertEqual(len(sources), len(set(sources)))
+
+    def test_the_assembly_step_can_be_left_out(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, documents = self._assembly(root, ["Plate"])
+            automation = FakePackagingAutomation(documents, path)
+            output = os.path.join(root, "out")
+            automation.export_manufacturing_package(output,
+                                                    include_assembly=False)
+
+            self.assertFalse(os.path.exists(os.path.join(output,
+                                                         "Frame.step")))
+            self.assertTrue(os.path.exists(os.path.join(output,
+                                                        "Plate.step")))
+
+    def test_components_it_opened_are_closed_again(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, documents = self._assembly(root, ["Plate", "Pin"])
+            automation = FakePackagingAutomation(documents, path)
+            automation.export_manufacturing_package(os.path.join(root, "out"))
+
+            self.assertEqual(sorted(automation._sw_app.closed),
+                             ["Pin.SLDPRT", "Plate.SLDPRT"])
+            self.assertNotIn("Frame.SLDASM", automation._sw_app.closed)
+
+    def test_the_original_document_is_active_again_afterwards(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, documents = self._assembly(root, ["Plate", "Pin"])
+            automation = FakePackagingAutomation(documents, path)
+            automation.export_manufacturing_package(os.path.join(root, "out"))
+
+            self.assertEqual(automation.active_path,
+                             os.path.normcase(os.path.abspath(path)))
+
+    def test_a_component_missing_from_disk_is_reported_not_fatal(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, documents = self._assembly(root, ["Plate", "Pin"])
+            os.remove(os.path.join(root, "Pin.SLDPRT"))
+            automation = FakePackagingAutomation(documents, path)
+            output = os.path.join(root, "out")
+            result = automation.export_manufacturing_package(output)
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertTrue(os.path.exists(os.path.join(output,
+                                                        "Plate.step")))
+            self.assertTrue(any("Pin.SLDPRT" in warning
+                                for warning in result["data"]["warnings"]))
+
+    def test_two_components_of_the_same_name_do_not_collide(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, documents = self._assembly(root, ["Plate"])
+            nested = os.path.join(root, "sub")
+            os.makedirs(nested)
+            twin = os.path.join(nested, "Plate.SLDPRT")
+            Path(twin).write_text("part")
+            documents[twin] = PackagingDoc(twin)
+            documents[path].components.append(
+                PackagingComponent("Plate-2", twin))
+            automation = FakePackagingAutomation(documents, path)
+            output = os.path.join(root, "out")
+            automation.export_manufacturing_package(output)
+
+            self.assertTrue(os.path.exists(os.path.join(output,
+                                                        "Plate.step")))
+            self.assertTrue(os.path.exists(os.path.join(output,
+                                                        "Plate_2.step")))
+
+    # --- registration ----------------------------------------------------
+    def test_the_package_tool_is_registered_and_gated(self):
+        names = {tool.name for tool in asyncio.run(list_tools())}
+        self.assertIn("export_manufacturing_package", names)
+        self.assertTrue(
+            _is_effectively_mutating("export_manufacturing_package", {}))

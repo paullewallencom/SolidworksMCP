@@ -166,6 +166,17 @@ def array_dispatch(values):
     return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH, list(values))
 
 
+def array_string(values):
+    """
+    Create a COM SAFEARRAY of strings.
+
+    Export options that take a list of sheet names want a BSTR array; a
+    plain Python list is marshaled as VT_VARIANT and rejected.
+    """
+    return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR,
+                   [str(v) for v in values])
+
+
 def select_by_id2(doc, name, sel_type, x=0.0, y=0.0, z=0.0,
                   append=False, mark=0) -> bool:
     """

@@ -1675,6 +1675,17 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             result = sw_automation.get_sheet_metal_info(
                 arguments.get("unit"))
 
+        # -------------------- Manufacturing package --------------------
+        elif name == "export_manufacturing_package":
+            result = sw_automation.export_manufacturing_package(
+                arguments.get("output_dir"),
+                arguments.get("formats"),
+                arguments.get("include_drawings", True),
+                arguments.get("per_sheet_pdf", False),
+                arguments.get("include_assembly", True),
+                arguments.get("overwrite", False),
+                arguments.get("unit"))
+
         # -------------------- Ray probing --------------------
         elif name == "probe_ray":
             result = sw_automation.probe_ray(
