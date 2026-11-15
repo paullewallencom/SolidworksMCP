@@ -1263,7 +1263,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 reverse2=arguments.get("reverse2", False),
                 feature_name=arguments.get("feature_name"),
                 auto_verify=arguments.get("auto_verify", True),
-                unit=arguments.get("unit"))
+                unit=arguments.get("unit"),
+                skip_instances=arguments.get("skip_instances"),
+                geometry_pattern=arguments.get("geometry_pattern", False))
 
         elif name == "circular_pattern":
             result = sw_automation.circular_pattern(
@@ -1276,7 +1278,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 reverse=arguments.get("reverse", False),
                 feature_name=arguments.get("feature_name"),
                 auto_verify=arguments.get("auto_verify", True),
-                unit=arguments.get("unit"))
+                unit=arguments.get("unit"),
+                geometry_pattern=arguments.get("geometry_pattern", True),
+                symmetric=arguments.get("symmetric", False))
 
         elif name == "mirror_feature":
             result = sw_automation.mirror_feature(

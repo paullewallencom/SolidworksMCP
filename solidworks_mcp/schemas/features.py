@@ -310,6 +310,12 @@ TOOLS = [
                 "direction2_edge_ray": {"type": "object"},
                 "direction2_entity": {"type": "string"},
                 "reverse2": {"type": "boolean", "default": False},
+                "skip_instances": {"type": "array",
+                                   "items": {"type": "array", "items": {"type": "integer", "minimum": 0},
+                                             "minItems": 2, "maxItems": 2},
+                                   "description": "0-based [column,row] instances to leave out; the seed [0,0] cannot be skipped"},
+                "geometry_pattern": {"type": "boolean", "default": False,
+                                     "description": "Pattern geometry only (fails for some features on SW2026)"},
                 "feature_name": {"type": "string"},
                 "auto_verify": {"type": "boolean", "default": True},
                 "unit": {"type": "string"}
@@ -331,6 +337,9 @@ TOOLS = [
                 "angle": {"type": "number", "default": 360},
                 "equal_spacing": {"type": "boolean", "default": True},
                 "reverse": {"type": "boolean", "default": False},
+                "geometry_pattern": {"type": "boolean", "default": True},
+                "symmetric": {"type": "boolean", "default": False,
+                              "description": "Spread instances symmetrically about the seed"},
                 "feature_name": {"type": "string"},
                 "auto_verify": {"type": "boolean", "default": True},
                 "unit": {"type": "string"}

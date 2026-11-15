@@ -749,10 +749,18 @@ class MoreFeatureOperations:
                        direction2_entity: str = None,
                        reverse2: bool = False,
                        feature_name: str = None, auto_verify: bool = True,
-                       unit: str = None) -> Dict:
+                       unit: str = None,
+                       skip_instances: List[List[int]] = None,
+                       geometry_pattern: bool = False) -> Dict:
         """
         Linear pattern of features (FeatureLinearPattern5). Direction 1 (and
         optional direction 2) is an edge/axis selected by ray or by name.
+
+        skip_instances: [[column, row], ...] 0-based instances to leave out
+            (the seed [0, 0] cannot be skipped). Applied after creation and
+            verified by reading the pattern definition back.
+        geometry_pattern: pattern only the geometry (faster; known to fail
+            for some features on SW2026, hence off by default).
 
         Selection marks (SW-documented): direction entity mark=1(/2), seed
         feature(s) mark=4.
@@ -784,6 +792,22 @@ class MoreFeatureOperations:
                     f"Could not select seed feature(s): {seed_features}",
                     SwErrors.swSelectionError)
 
+            if skip_instances:
+                rows = int(count2) if has_dir2 else 1
+                for pair in skip_instances:
+                    if (not isinstance(pair, (list, tuple)) or len(pair) != 2
+                            or not all(isinstance(v, int) for v in pair)
+                            or not (0 <= pair[0] < int(count))
+                            or not (0 <= pair[1] < rows)
+                            or tuple(pair) == (0, 0)):
+                        doc.ClearSelection2(True)
+                        return self._result(False,
+                            f"Invalid skip_instances entry {pair}: use "
+                            f"[column 0..{int(count) - 1}, row 0..{rows - 1}]"
+                            f" and never the seed [0, 0]",
+                            SwErrors.swInvalidInput,
+                            {"skip_instances": skip_instances})
+
             spacing_m = self._units.to_meters(spacing, unit)
             spacing2_m = self._units.to_meters(spacing2, unit)
             bodies_before = len(self._get_solid_bodies(doc))
@@ -798,7 +822,7 @@ class MoreFeatureOperations:
                     int(count2) if has_dir2 else 1, spacing2_m,
                     bool(reverse), bool(reverse2),
                     "", "",             # DName1, DName2
-                    False,              # GeometryPattern (True fails on SW2026)
+                    bool(geometry_pattern),  # GeometryPattern
                     False,              # VaryInstance
                     False, False,       # HasOffset1/2
                     False, False,       # CtrlByNum1/2
@@ -810,26 +834,70 @@ class MoreFeatureOperations:
                 api_error = str(e)
                 logger.debug(f"FeatureLinearPattern5 failed: {e}")
 
-            return self._verify_and_finish(
+            result = self._verify_and_finish(
                 doc, feat, "LinearPattern", bodies_before,
                 extra={"count": count, "spacing": spacing,
                        "api_error": api_error},
                 feature_name=feature_name, auto_verify=auto_verify,
                 total_faces_before=total_before)
+            if skip_instances and result.get("success"):
+                skipped = self._apply_skipped_instances(
+                    doc, (result.get("data") or {}).get("feature_name"),
+                    skip_instances)
+                result.setdefault("data", {})["skipped_instances"] = skipped
+                if not skipped.get("verified"):
+                    result["success"] = False
+                    result["error_code"] = int(SwErrors.swFeatureError)
+                    result["error_name"] = "swFeatureError"
+                    result["message"] += (
+                        " - BUT skipping instances failed: "
+                        + str(skipped.get("error")))
+            return result
         except Exception as e:
             logger.error(f"Linear pattern error: {e}\n{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swFeatureError)
+
+    def _apply_skipped_instances(self, doc, pattern_name, skip_instances):
+        """Skip pattern instances through the feature definition and verify."""
+        try:
+            feat = self._find_feature(doc, pattern_name) if pattern_name else None
+            if feat is None:
+                return {"verified": False,
+                        "error": f"pattern feature '{pattern_name}' not found"}
+            data = typed(feat.GetDefinition, "ILinearPatternFeatureData")
+            flat = [int(v) for pair in skip_instances for v in pair]
+            data.SkippedItemArray = win32com.client.VARIANT(
+                pythoncom.VT_ARRAY | pythoncom.VT_I4, flat)
+            null = win32com.client.VARIANT(pythoncom.VT_DISPATCH, None)
+            feat.ModifyDefinition(data, doc, null)
+            feat = self._find_feature(doc, pattern_name) or feat
+            after = typed(feat.GetDefinition, "ILinearPatternFeatureData")
+            count = int(com_get(after, "GetSkippedItemCount", default=-1))
+            if count < 0:
+                count = len(after.SkippedItemArray or ())
+            ok = count == len(skip_instances)
+            return {"verified": ok, "requested": skip_instances,
+                    "skipped_count": count,
+                    "error": None if ok else
+                    f"{count} instance(s) skipped, expected "
+                    f"{len(skip_instances)}"}
+        except Exception as exc:
+            logger.debug("skip instances failed: %s", exc)
+            return {"verified": False, "error": str(exc)}
 
     def circular_pattern(self, seed_features: List[str],
                          axis_entity: str = None, axis_edge_ray: Dict = None,
                          count: int = 4, angle: float = 360.0,
                          equal_spacing: bool = True, reverse: bool = False,
                          feature_name: str = None, auto_verify: bool = True,
-                         unit: str = None) -> Dict:
+                         unit: str = None, geometry_pattern: bool = True,
+                         symmetric: bool = False) -> Dict:
         """
         Circular pattern of features (FeatureCircularPattern5) about an axis
         (reference axis / circular edge) selected by name or ray.
         Marks: axis mark=1, seed feature(s) mark=4.
+        symmetric: spread instances symmetrically about the seed.
+        geometry_pattern: pattern geometry only (default, faster).
         """
         try:
             import math
@@ -859,22 +927,36 @@ class MoreFeatureOperations:
 
             feat = None
             api_error = None
-            try:
-                feat = fm.FeatureCircularPattern5(
-                    int(count), angle_rad, bool(reverse), "",
-                    True,               # GeometryPattern
-                    bool(equal_spacing),
-                    False,              # VaryInstance
-                    False,              # SyncSubAssemblies
-                    False, False,       # BDir2, BSymmetric
-                    int(count), angle_rad, "", bool(equal_spacing))
-            except Exception as e:
-                api_error = str(e)
-                logger.debug(f"FeatureCircularPattern5 failed: {e}")
+            used_geometry_pattern = bool(geometry_pattern)
+            # Geometry-only patterns are rejected for some features (e.g.
+            # through-all cuts): fall back to a full feature pattern.
+            for geo in ([True, False] if geometry_pattern else [False]):
+                if geo is False and feat is None and geometry_pattern:
+                    doc.ClearSelection2(True)
+                    self._select_direction(doc, axis_edge_ray, axis_entity,
+                                           mark=1, unit=unit, allow_axis=True)
+                    self._select_features(doc, seed_features, mark=4)
+                try:
+                    feat = fm.FeatureCircularPattern5(
+                        int(count), angle_rad, bool(reverse), "",
+                        geo,                      # GeometryPattern
+                        bool(equal_spacing),
+                        False,              # VaryInstance
+                        False,              # SyncSubAssemblies
+                        False, bool(symmetric),   # BDir2, BSymmetric
+                        int(count), angle_rad, "", bool(equal_spacing))
+                except Exception as e:
+                    api_error = str(e)
+                    logger.debug(f"FeatureCircularPattern5 failed: {e}")
+                if feat is not None:
+                    used_geometry_pattern = geo
+                    break
 
             return self._verify_and_finish(
                 doc, feat, "CircularPattern", bodies_before,
                 extra={"count": count, "angle": angle,
+                       "geometry_pattern": used_geometry_pattern,
+                       "symmetric": symmetric,
                        "api_error": api_error},
                 feature_name=feature_name, auto_verify=auto_verify,
                 total_faces_before=total_before)
