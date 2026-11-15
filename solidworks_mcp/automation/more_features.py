@@ -111,6 +111,23 @@ class MoreFeatureOperations:
              "bodies_before": bodies_before, "bodies_after": bodies_after,
              **(extra or {})})
 
+    def _partial_selection_error(self, doc, label, requested, selected,
+                                 misses):
+        """
+        Error result when only some rays hit. A fillet/chamfer/shell on a
+        subset of the intended entities is a wrong model that still
+        'succeeds', so partial selections fail unless explicitly allowed.
+        """
+        doc.ClearSelection2(True)
+        return self._result(False,
+            f"{label}: only {selected} of {requested} rays hit an entity "
+            f"(missed ray indices {misses}); nothing was created. Fix the "
+            f"rays or pass require_all_selections=false to accept a "
+            f"partial selection",
+            SwErrors.swSelectionError,
+            {"requested": requested, "selected": selected,
+             "missed_indices": misses})
+
     def _select_entities_by_rays(self, doc, rays, sel_type_code, mark=0,
                                  append_first=False, unit=None):
         """
@@ -239,7 +256,8 @@ class MoreFeatureOperations:
 
     def shell(self, thickness: float = 2.0, face_rays: List[Dict] = None,
               outward: bool = False, feature_name: str = None,
-              auto_verify: bool = True, unit: str = None) -> Dict:
+              auto_verify: bool = True, unit: str = None,
+              require_all_selections: bool = True) -> Dict:
         """
         Hollow out the body, removing the faces hit by face_rays
         (IModelDoc2.InsertFeatureShell). With no face_rays a closed hollow
@@ -267,6 +285,9 @@ class MoreFeatureOperations:
                     return self._result(False,
                         "No faces selected for shell (all rays missed)",
                         SwErrors.swSelectionError)
+                if misses and require_all_selections:
+                    return self._partial_selection_error(
+                        doc, "Shell", len(face_rays), removed, misses)
 
             thick_m = self._units.to_meters(thickness, unit)
             bodies_before = len(self._get_solid_bodies(doc))
@@ -445,7 +466,8 @@ class MoreFeatureOperations:
 
     def fillet_edges(self, radius: float = 2.0, edge_rays: List[Dict] = None,
                      feature_name: str = None, auto_verify: bool = True,
-                     unit: str = None) -> Dict:
+                     unit: str = None,
+                     require_all_selections: bool = True) -> Dict:
         """
         Constant-radius fillet (FeatureFillet3). Edges are selected by rays
         (edge_rays) or must be pre-selected if edge_rays is omitted.
@@ -465,6 +487,9 @@ class MoreFeatureOperations:
                     return self._result(False,
                         "No edges selected for fillet (all rays missed)",
                         SwErrors.swSelectionError)
+                if misses and require_all_selections:
+                    return self._partial_selection_error(
+                        doc, "Fillet", len(edge_rays), n, misses)
 
             radius_m = self._units.to_meters(radius, unit)
             bodies_before = len(self._get_solid_bodies(doc))
@@ -498,7 +523,8 @@ class MoreFeatureOperations:
 
     def chamfer_edges(self, distance: float = 2.0, angle: float = 45.0,
                       edge_rays: List[Dict] = None, feature_name: str = None,
-                      auto_verify: bool = True, unit: str = None) -> Dict:
+                      auto_verify: bool = True, unit: str = None,
+                      require_all_selections: bool = True) -> Dict:
         """
         Distance-angle chamfer (InsertFeatureChamfer). Edges selected by rays
         (edge_rays) or pre-selected.
@@ -519,6 +545,9 @@ class MoreFeatureOperations:
                     return self._result(False,
                         "No edges selected for chamfer (all rays missed)",
                         SwErrors.swSelectionError)
+                if misses and require_all_selections:
+                    return self._partial_selection_error(
+                        doc, "Chamfer", len(edge_rays), n, misses)
 
             dist_m = self._units.to_meters(distance, unit)
             angle_rad = math.radians(angle)

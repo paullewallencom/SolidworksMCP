@@ -1179,7 +1179,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 edge_rays=arguments.get("edge_rays"),
                 feature_name=arguments.get("feature_name"),
                 auto_verify=arguments.get("auto_verify", True),
-                unit=arguments.get("unit"))
+                unit=arguments.get("unit"),
+                require_all_selections=arguments.get(
+                    "require_all_selections", True))
 
         elif name == "chamfer_edges":
             result = sw_automation.chamfer_edges(
@@ -1188,7 +1190,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 edge_rays=arguments.get("edge_rays"),
                 feature_name=arguments.get("feature_name"),
                 auto_verify=arguments.get("auto_verify", True),
-                unit=arguments.get("unit"))
+                unit=arguments.get("unit"),
+                require_all_selections=arguments.get(
+                    "require_all_selections", True))
 
         elif name == "revolve_boss":
             result = sw_automation.revolve_boss(
@@ -1210,7 +1214,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 outward=arguments.get("outward", False),
                 feature_name=arguments.get("feature_name"),
                 auto_verify=arguments.get("auto_verify", True),
-                unit=arguments.get("unit"))
+                unit=arguments.get("unit"),
+                require_all_selections=arguments.get(
+                    "require_all_selections", True))
 
         elif name == "reference_plane":
             result = sw_automation.reference_plane(

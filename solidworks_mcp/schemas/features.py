@@ -149,6 +149,8 @@ TOOLS = [
                 "edge_rays": {"type": "array",
                               "description": "Rays selecting edges: [{'origin':[x,y,z],'direction':[dx,dy,dz]}]",
                               "items": {"type": "object"}},
+                "require_all_selections": {"type": "boolean", "default": True,
+                                           "description": "Fail (creating nothing) when only some rays hit an entity; set false to accept a partial selection"},
                 "feature_name": {"type": "string"},
                 "auto_verify": {"type": "boolean", "default": True},
                 "unit": {"type": "string"}
@@ -169,6 +171,8 @@ TOOLS = [
                 "edge_rays": {"type": "array",
                               "description": "Rays selecting edges",
                               "items": {"type": "object"}},
+                "require_all_selections": {"type": "boolean", "default": True,
+                                           "description": "Fail (creating nothing) when only some rays hit an entity; set false to accept a partial selection"},
                 "feature_name": {"type": "string"},
                 "auto_verify": {"type": "boolean", "default": True},
                 "unit": {"type": "string"}
@@ -212,6 +216,8 @@ TOOLS = [
                 "face_rays": {"type": "array",
                               "description": "Rays selecting faces to remove",
                               "items": {"type": "object"}},
+                "require_all_selections": {"type": "boolean", "default": True,
+                                           "description": "Fail (creating nothing) when only some rays hit an entity; set false to accept a partial selection"},
                 "outward": {"type": "boolean", "default": False},
                 "feature_name": {"type": "string"},
                 "auto_verify": {"type": "boolean", "default": True},
