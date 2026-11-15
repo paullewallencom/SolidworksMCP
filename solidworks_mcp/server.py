@@ -466,6 +466,8 @@ def _ignored_arguments(name: str, arguments: dict) -> list:
 
 
 def _is_effectively_mutating(name: str, arguments: dict) -> bool:
+    if name == "delete_feature" and (arguments or {}).get("dry_run"):
+        return False
     if name == "image_to_sketch":
         commit_mode = ((arguments or {}).get("commit") or {}).get(
             "mode", "commit_if_confident")
@@ -1275,7 +1277,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         elif name == "delete_feature":
             result = sw_automation.delete_feature(
                 arguments.get("name", ""),
-                arguments.get("delete_absorbed", False))
+                arguments.get("delete_absorbed", False),
+                arguments.get("dry_run", False))
 
         elif name == "rename_feature":
             result = sw_automation.rename_feature(

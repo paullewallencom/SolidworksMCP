@@ -448,6 +448,10 @@ class V6Tests(unittest.TestCase):
             self.assertTrue(callable(getattr(SolidWorksAutomation, tool)), tool)
         for tool in read_only:
             self.assertFalse(_is_effectively_mutating(tool, {}), tool)
+        self.assertFalse(_is_effectively_mutating(
+            "delete_feature", {"name": "x", "dry_run": True}))
+        self.assertTrue(_is_effectively_mutating(
+            "delete_feature", {"name": "x"}))
         for tool in mutating:
             self.assertTrue(_is_effectively_mutating(tool, {}), tool)
 

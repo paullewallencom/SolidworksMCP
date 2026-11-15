@@ -351,7 +351,9 @@ TOOLS = [
             "properties": {
                 "name": {"type": "string"},
                 "delete_absorbed": {"type": "boolean", "default": False,
-                                    "description": "Also delete absorbed sketches/features"}
+                                    "description": "Also delete absorbed sketches/features"},
+                "dry_run": {"type": "boolean", "default": False,
+                            "description": "Only list the features that depend on it; delete nothing"}
             },
             "required": ["name"]
         }

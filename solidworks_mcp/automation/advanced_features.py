@@ -249,13 +249,25 @@ class AdvancedFeatureOperations:
     # Feature management tools
     # ========================================================================
 
-    def delete_feature(self, name: str, delete_absorbed: bool = False) -> Dict:
+    def _feature_dependents(self, feat) -> List[str]:
+        """Names of features that depend on `feat` (its children)."""
+        children = com_get(feat, "GetChildren", default=None)
+        names = []
+        for child in (children or []):
+            child_name = com_get(child, "Name", default=None)
+            if isinstance(child_name, str):
+                names.append(child_name)
+        return names
+
+    def delete_feature(self, name: str, delete_absorbed: bool = False,
+                       dry_run: bool = False) -> Dict:
         """
         Delete a feature by name.
 
         Args:
             name: Feature name (see list_features)
             delete_absorbed: Also delete absorbed features/sketches
+            dry_run: Only report what depends on the feature; delete nothing
         """
         try:
             doc, err = self.get_active_doc()
@@ -269,6 +281,16 @@ class AdvancedFeatureOperations:
                     SwErrors.swSelectionError,
                     {"existing_features": self._feature_names(doc)})
 
+            dependents = self._feature_dependents(feat)
+            if dry_run:
+                return self._result(True,
+                    f"Dry run: deleting '{name}' would affect "
+                    f"{len(dependents)} dependent feature(s)",
+                    SwErrors.swSuccess,
+                    {"dry_run": True, "feature": name,
+                     "dependents": dependents,
+                     "delete_absorbed": delete_absorbed})
+
             if not self._delete_feature_object(doc, feat, name,
                                                delete_absorbed):
                 return self._result(False,
@@ -278,6 +300,7 @@ class AdvancedFeatureOperations:
             return self._result(True, f"Feature '{name}' deleted",
                               SwErrors.swSuccess,
                               {"deleted": name,
+                               "dependents_at_delete": dependents,
                                "delete_absorbed": delete_absorbed})
         except Exception as e:
             logger.error(f"Delete feature error: {e}\n{traceback.format_exc()}")
