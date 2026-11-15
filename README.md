@@ -150,6 +150,34 @@ a hint instead of silently keeping the old material. Default plane names are
 localized too, so `create_sketch("Front")` resolves the real plane from the
 feature tree.
 
+### Extra parameters (all verified against a live SolidWorks 2025)
+
+- `advanced_extrude` / `advanced_cut`: `draft_angle_deg`, `draft_outward`,
+  `depth2` and `draft_angle2_deg` (second direction).
+- `revolve_boss` / `revolve_cut`: `both_directions` + `angle2`, `mid_plane`,
+  `thin_type`, `thin_thickness2`.
+- `fillet_edges`: `propagate_tangent`, `keep_features`. `chamfer_edges`:
+  `chamfer_type` (angle_distance, distance_distance, equal_distance),
+  `distance2`, `flip_direction`. Both fail instead of creating a partial
+  feature when only some of the `edge_rays` hit (`require_all_selections`).
+- `linear_pattern`: `skip_instances` as `[column, row]` pairs,
+  `geometry_pattern`. `circular_pattern`: `symmetric`, `geometry_pattern`
+  (falls back to a full feature pattern when SolidWorks rejects the
+  geometry-only variant). `mirror_feature`: `geometry_pattern`,
+  `knit_surfaces`.
+- `reference_plane`: `mode=mid_plane`; `reverse` now really flips the side
+  (SolidWorks clamps a negative distance to zero).
+- `export_file`: `step_ap` (203/214/242), `configuration`, `stl`
+  (binary, units, quality). `save_document`: `copy`, `save_referenced`.
+  `open_document`: open options and STEP/IGES/Parasolid/ACIS/STL import.
+- `get_mass_properties`: `include_moments`, `include_hidden`.
+  `delete_feature` / `delete_component`: `dry_run` lists dependents.
+
+Not available: variable-radius, face and full-round fillets, vertex
+chamfers, multi-thickness shells, angle reference planes and
+up-to-body extrudes (SolidWorks rejected or silently ignored every call
+variant that was tried).
+
 ### Desktop application
 
 `solidworks_mcp_app/` is a chat window that drives the server directly, so the
