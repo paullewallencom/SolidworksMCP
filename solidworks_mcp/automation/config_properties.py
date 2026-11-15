@@ -135,9 +135,17 @@ class ConfigPropertiesOperations:
             logger.error(f"list_custom_properties error: {e}\n{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
 
+    # swCustomInfoType_e (swconst.tlb)
+    CUSTOM_PROPERTY_TYPES = {"text": 30, "date": 64, "number": 3,
+                             "double": 5, "yes_no": 11}
+
     def set_custom_property(self, name: str, value: str,
-                            configuration: str = "") -> Dict:
-        """Set (create or overwrite) a custom property on the active document."""
+                            configuration: str = "",
+                            type: str = "text") -> Dict:
+        """
+        Set (create or overwrite) a custom property on the active document.
+        type: text (default), number, double, date or yes_no.
+        """
         try:
             doc, err = self.get_active_doc()
             if err:
@@ -151,8 +159,14 @@ class ConfigPropertiesOperations:
                 return self._result(False, "CustomPropertyManager unavailable",
                     SwErrors.swUnknownError)
 
-            # swCustomInfoText = 30
-            com_get(cpm, "Add3", name, 30, value, 2, default=None)
+            type_key = str(type or "text").lower()
+            if type_key not in self.CUSTOM_PROPERTY_TYPES:
+                return self._result(False,
+                    f"Unknown property type '{type}'. Use one of "
+                    f"{sorted(self.CUSTOM_PROPERTY_TYPES)}",
+                    SwErrors.swInvalidInput, {"type": type})
+            com_get(cpm, "Add3", name, self.CUSTOM_PROPERTY_TYPES[type_key],
+                    value, 2, default=None)
 
             # Add3's return code is unreliable - verify by reading the
             # property back instead of trusting it.
@@ -161,7 +175,13 @@ class ConfigPropertiesOperations:
                 readback = cpm.Get(name)
             except Exception:
                 pass
-            if readback != value:
+            if type_key == "text":
+                mismatch = readback != value
+            else:
+                # Non-text values are normalised by SolidWorks (e.g.
+                # "5" -> "5.00", "true" -> "Yes"): only require presence.
+                mismatch = not readback
+            if mismatch:
                 return self._result(False,
                     f"Custom property '{name}' was not set as expected "
                     f"(read back: {readback!r})", SwErrors.swUnknownError,
@@ -169,7 +189,8 @@ class ConfigPropertiesOperations:
 
             return self._result(True, f"Custom property '{name}' set",
                 SwErrors.swSuccess,
-                {"name": name, "value": value,
+                {"name": name, "value": value, "type": type_key,
+                 "stored_value": readback,
                  "configuration": configuration or "<document>"})
         except Exception as e:
             logger.error(f"set_custom_property error: {e}\n{traceback.format_exc()}")

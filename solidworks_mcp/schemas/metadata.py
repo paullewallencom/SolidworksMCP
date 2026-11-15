@@ -53,7 +53,10 @@ TOOLS = [
                 "name": {"type": "string"},
                 "value": {"type": "string"},
                 "configuration": {"type": "string",
-                                  "description": "Configuration name, or empty for document-level properties"}
+                                  "description": "Configuration name, or empty for document-level properties"},
+                "type": {"type": "string", "default": "text",
+                         "enum": ["text", "number", "double", "date", "yes_no"],
+                         "description": "Property type"}
             },
             "required": ["name", "value"]
         }

@@ -27,7 +27,18 @@ TOOLS = [
         inputSchema={
             "type": "object",
             "properties": {
-                "filepath": {"type": "string", "description": "Path to file"}
+                "filepath": {"type": "string", "description": "Path to file"},
+                "read_only": {"type": "boolean", "default": False,
+                              "description": "Open read-only (no file lock)"},
+                "silent": {"type": "boolean", "default": False,
+                           "description": "Suppress SolidWorks prompts while loading"},
+                "view_only": {"type": "boolean", "default": False,
+                              "description": "View-only (Large Design Review) open"},
+                "lightweight": {"type": "boolean", "default": False,
+                                "description": "Load assembly components lightweight"},
+                "configuration": {"type": "string",
+                                  "description": "Configuration to open (default: last saved)"},
+                "dont_load_hidden_components": {"type": "boolean", "default": False}
             },
             "required": ["filepath"]
         }

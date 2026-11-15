@@ -1041,7 +1041,15 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             result = sw_automation.create_new_assembly()
 
         elif name == "open_document":
-            result = sw_automation.open_document(arguments.get("filepath", ""))
+            result = sw_automation.open_document(
+                arguments.get("filepath", ""),
+                read_only=arguments.get("read_only", False),
+                silent=arguments.get("silent", False),
+                view_only=arguments.get("view_only", False),
+                lightweight=arguments.get("lightweight", False),
+                configuration=arguments.get("configuration", ""),
+                dont_load_hidden_components=arguments.get(
+                    "dont_load_hidden_components", False))
 
         elif name == "save_document":
             result = sw_automation.save_document(
@@ -1327,7 +1335,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         elif name == "set_custom_property":
             result = sw_automation.set_custom_property(
                 arguments.get("name", ""), arguments.get("value", ""),
-                arguments.get("configuration", ""))
+                arguments.get("configuration", ""),
+                arguments.get("type", "text"))
 
         elif name == "delete_custom_property":
             result = sw_automation.delete_custom_property(

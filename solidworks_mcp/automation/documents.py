@@ -156,12 +156,22 @@ class DocumentOperations:
             logger.error(f"Create assembly error: {e}\n{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swFileLoadError)
 
-    def open_document(self, filepath: str) -> Dict:
+    def open_document(self, filepath: str, read_only: bool = False,
+                      silent: bool = False, view_only: bool = False,
+                      lightweight: bool = False,
+                      configuration: str = "",
+                      dont_load_hidden_components: bool = False) -> Dict:
         """
         Open an existing document
 
         Args:
             filepath: Path to SolidWorks file
+            read_only: Open read-only (no lock on the file)
+            silent: Suppress SolidWorks prompts while loading
+            view_only: Large Design Review style view-only open
+            lightweight: Load assembly components lightweight
+            configuration: Configuration to open (default: last saved)
+            dont_load_hidden_components: Skip hidden components (assemblies)
 
         Returns:
             Result dictionary
@@ -189,17 +199,36 @@ class DocumentOperations:
             errors = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
             warnings = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
 
-            doc = self._sw_app.OpenDoc6(filepath, int(doc_type), 0, "", errors, warnings)
+            # swOpenDocOptions_e bits (values from swconst.tlb)
+            options = 0
+            if silent:
+                options |= 1
+            if read_only:
+                options |= 2
+            if view_only:
+                options |= 4
+            if lightweight:
+                options |= 128 | 64   # load lightweight + override user pref
+            if dont_load_hidden_components:
+                options |= 256
+
+            doc = self._sw_app.OpenDoc6(filepath, int(doc_type), options,
+                                        configuration or "", errors, warnings)
 
             if doc is None or errors.value != 0:
                 return self._result(False, f"Failed to open (error {errors.value})",
-                                  SwErrors.swFileLoadError)
+                                  SwErrors.swFileLoadError,
+                                  {"errors": int(errors.value),
+                                   "warnings": int(warnings.value)})
 
             title = self._get_doc_title(doc)
+            data = {"name": title, "path": filepath, "options": options,
+                    "warnings": int(warnings.value)}
+            if configuration:
+                data["configuration"] = configuration
 
             return self._result(True, f"Opened: {title}",
-                              SwErrors.swSuccess,
-                              {"name": title, "path": filepath})
+                              SwErrors.swSuccess, data)
 
         except Exception as e:
             logger.error(f"Open document error: {e}\n{traceback.format_exc()}")
