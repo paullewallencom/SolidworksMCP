@@ -362,6 +362,36 @@ class SolidWorksAutomation:
     # Document Methods
     # ========================================================================
 
+    def resolve_plane_name(self, doc, plane: str = "Front") -> Optional[str]:
+        """
+        Resolve 'front'/'top'/'right' (or an explicit plane feature name) to
+        the real plane name in this document. The default planes are
+        localized by the SolidWorks UI language (e.g. 'Ön Düzlem'), so the
+        three default planes are read from the feature tree in their fixed
+        order (Front, Top, Right). Returns None when nothing matches, never
+        silently falls back to Front.
+        """
+        key = (plane or "").strip().lower()
+        order = {"front": 0, "top": 1, "right": 2}
+        names = []
+        try:
+            for feat in (doc.FeatureManager.GetFeatures(True) or []):
+                if com_get(feat, "GetTypeName2", default="") == "RefPlane":
+                    names.append(str(com_get(feat, "Name", default="")))
+        except Exception:
+            names = []
+        if key in order:
+            if len(names) > order[key]:
+                return names[order[key]]
+            return SwPlanes.get(key)      # tree unreadable: English default
+        for name in names:
+            if name.lower() == key:
+                return name
+        english = {"front plane", "top plane", "right plane"}
+        if key in english:
+            return self.resolve_plane_name(doc, key.split()[0])
+        return None
+
     def get_active_doc(self) -> Tuple[Any, Optional[Dict]]:
         """
         Get active document with auto-connect

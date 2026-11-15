@@ -382,6 +382,42 @@ class V6Tests(unittest.TestCase):
             "error_code": 103, "error_name": "swFeatureError"})
         self.assertEqual(enriched["data"]["error"]["code"], "FEATURE_DEAD")
 
+    def test_legacy_error_name_maps_to_specific_code(self):
+        for name, code in (("swSelectionError", "SELECTION_FAILED"),
+                           ("swInvalidInput", "INVALID_INPUT"),
+                           ("swFileNotFoundError", "NOT_FOUND"),
+                           ("swNoActiveDocument", "NO_ACTIVE_DOCUMENT")):
+            enriched = enrich_legacy_error({
+                "success": False, "message": "something odd",
+                "error_code": 1, "error_name": name})
+            self.assertEqual(enriched["data"]["error"]["code"], code, name)
+        enriched = enrich_legacy_error({
+            "success": False, "message": "File already exists: x",
+            "error_code": 1, "error_name": "swInvalidInput"})
+        self.assertEqual(enriched["data"]["error"]["code"], "FILE_EXISTS")
+
+    def test_resolve_plane_name_uses_localized_tree_names(self):
+        class Feat:
+            def __init__(self, name, kind):
+                self.Name, self.GetTypeName2 = name, kind
+        class FM:
+            def GetFeatures(self, top):
+                return [Feat("Notlar", "CommentsFolder"),
+                        Feat("Ön Düzlem", "RefPlane"),
+                        Feat("Üst Düzlem", "RefPlane"),
+                        Feat("Sağ Düzlem", "RefPlane")]
+        class Doc:
+            FeatureManager = FM()
+        automation = FakeAutomation()
+        doc = Doc()
+        self.assertEqual(automation.resolve_plane_name(doc, "Front"), "Ön Düzlem")
+        self.assertEqual(automation.resolve_plane_name(doc, "top"), "Üst Düzlem")
+        self.assertEqual(
+            automation.resolve_plane_name(doc, "Right Plane"), "Sağ Düzlem")
+        self.assertEqual(
+            automation.resolve_plane_name(doc, "Sağ Düzlem"), "Sağ Düzlem")
+        self.assertIsNone(automation.resolve_plane_name(doc, "bogus"))
+
     def test_dimension_guard_restores_user_setting(self):
         automation = FakeAutomation()
         with automation.dimension_input_guard("operation_scoped") as guard:

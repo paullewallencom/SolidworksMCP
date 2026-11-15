@@ -160,6 +160,15 @@ class BodyOperations:
             except Exception:
                 pass
 
+            # Verify by read-back instead of trusting the call
+            actual = com_get(body, "Visible", default=None)
+            if actual is not None and bool(actual) != bool(visible):
+                return self._result(False,
+                    f"Body '{name}' visibility did not change "
+                    f"(requested visible={visible}, actual={bool(actual)})",
+                    SwErrors.swUnknownError,
+                    {"body": name, "visible": bool(actual)})
+
             state = "shown" if visible else "hidden"
             return self._result(True, f"Body '{name}' {state}",
                               SwErrors.swSuccess,
@@ -183,11 +192,20 @@ class BodyOperations:
                     f"Body '{old_name}' not found. Existing: {names}",
                     SwErrors.swSelectionError, {"existing_bodies": names})
 
+            if not new_name or not str(new_name).strip():
+                return self._result(False, "new_name must not be empty",
+                    SwErrors.swInvalidInput)
+            if (new_name != old_name
+                    and self._find_body(doc, new_name) is not None):
+                return self._result(False,
+                    f"A body named '{new_name}' already exists",
+                    SwErrors.swInvalidInput, {"new_name": new_name})
+
             body.Name = new_name
 
             # Verify
             renamed = self._find_body(doc, new_name)
-            if renamed is None:
+            if renamed is None or com_get(body, "Name", default="") != new_name:
                 return self._result(False,
                     f"Rename did not stick ('{old_name}' -> '{new_name}')",
                     SwErrors.swUnknownError)

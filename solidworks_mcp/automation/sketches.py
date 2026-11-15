@@ -75,7 +75,12 @@ class SketchOperations:
                 return err
 
             # Get plane name
-            plane_name = SwPlanes.get(plane)
+            plane_name = self.resolve_plane_name(doc, plane)
+            if plane_name is None:
+                return self._result(False,
+                    f"Unknown plane '{plane}': use Front/Top/Right or the "
+                    f"exact name of a reference plane in this document",
+                    SwErrors.swInvalidInput, {"plane": plane})
 
             # Create empty variant for callout parameter
             empty_callout = win32com.client.VARIANT(pythoncom.VT_DISPATCH, None)

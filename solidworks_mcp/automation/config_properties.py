@@ -224,6 +224,21 @@ class ConfigPropertiesOperations:
                 "is not a Part)", SwErrors.swInvalidInput)
         return None
 
+    def _read_material(self, doc, configuration: str = ""):
+        """
+        Return (material, database) of a part. The dynamic-dispatch call fails
+        on its ByRef out-params, so go through the typed IPartDoc wrapper,
+        which returns (material, database).
+        """
+        try:
+            got = typed(doc, "IPartDoc").GetMaterialPropertyName2(
+                configuration or "")
+        except Exception:
+            return None, None
+        if isinstance(got, (list, tuple)) and len(got) >= 2:
+            return (got[0] or None), (got[1] or None)
+        return None, None
+
     def get_material(self, configuration: str = "") -> Dict:
         """Get the material assigned to the active part."""
         try:
@@ -234,10 +249,7 @@ class ConfigPropertiesOperations:
             if type_err:
                 return type_err
 
-            result = doc.GetMaterialPropertyName2(configuration or "", "", "")
-            # GetMaterialPropertyName2(ConfigName, ByRef Database, ByRef Material)
-            database = result[0] if isinstance(result, (list, tuple)) and len(result) > 0 else None
-            material = result[1] if isinstance(result, (list, tuple)) and len(result) > 1 else None
+            material, database = self._read_material(doc, configuration)
 
             return self._result(True,
                 f"Material: {material or '<none>'}", SwErrors.swSuccess,
@@ -262,6 +274,21 @@ class ConfigPropertiesOperations:
                     SwErrors.swInvalidInput)
 
             doc.SetMaterialPropertyName2(configuration or "", database, material_name)
+
+            # Verify by read-back: the call returns nothing and silently
+            # ignores unknown material names.
+            actual, _db = self._read_material(doc, configuration)
+            if str(actual or "").strip().lower()                     != material_name.strip().lower():
+                return self._result(False,
+                    f"Material was not applied: requested '{material_name}' "
+                    f"from '{database}', part has '{actual or '<none>'}'. "
+                    f"Material names are localized to the SolidWorks UI "
+                    f"language (e.g. '1060 Alaşım' in a Turkish install); "
+                    f"copy the exact name from get_material of a part that "
+                    f"already uses it.",
+                    SwErrors.swInvalidInput,
+                    {"requested": material_name, "actual": actual,
+                     "database": database})
 
             return self._result(True,
                 f"Material set to '{material_name}'", SwErrors.swSuccess,
@@ -461,8 +488,21 @@ class ConfigPropertiesOperations:
                 return self._result(False, "EquationMgr unavailable",
                     SwErrors.swUnknownError)
 
+            count = int(com_get(eq_mgr, "GetCount", default=0) or 0)
+            if not 0 <= int(index) < count:
+                return self._result(False,
+                    f"Equation index {index} out of range (0..{count - 1})",
+                    SwErrors.swInvalidInput, {"index": index, "count": count})
+
             eq_mgr.Equation = (int(index), equation)
             com_get(doc, "EditRebuild3", default=False)
+
+            stored = com_get(eq_mgr, "Equation", int(index), default=None)
+            if stored is not None and                     str(stored).replace(" ", "") != equation.replace(" ", ""):
+                return self._result(False,
+                    f"Equation {index} not updated (still '{stored}')",
+                    SwErrors.swUnknownError,
+                    {"index": index, "requested": equation, "actual": stored})
 
             return self._result(True, f"Equation {index} updated",
                 SwErrors.swSuccess, {"index": index, "equation": equation})
@@ -482,8 +522,20 @@ class ConfigPropertiesOperations:
                 return self._result(False, "EquationMgr unavailable",
                     SwErrors.swUnknownError)
 
+            count = int(com_get(eq_mgr, "GetCount", default=0) or 0)
+            if not 0 <= int(index) < count:
+                return self._result(False,
+                    f"Equation index {index} out of range (0..{count - 1})",
+                    SwErrors.swInvalidInput, {"index": index, "count": count})
+
             eq_mgr.Delete(int(index))
             com_get(doc, "EditRebuild3", default=False)
+
+            after = int(com_get(eq_mgr, "GetCount", default=count) or 0)
+            if after >= count:
+                return self._result(False,
+                    f"Equation {index} was not deleted",
+                    SwErrors.swUnknownError, {"index": index, "count": count})
 
             return self._result(True, f"Equation {index} deleted",
                 SwErrors.swSuccess, {"index": index})
@@ -632,9 +684,15 @@ class ConfigPropertiesOperations:
             else:
                 ok = com_get(doc, "EditRebuild3", default=False)
 
-            return self._result(True,
-                f"{'Forced' if force else 'Standard'} rebuild done",
-                SwErrors.swSuccess, {"force": force, "result": bool(ok)})
+            kind = "Forced" if force else "Standard"
+            if not ok:
+                return self._result(False,
+                    f"{kind} rebuild reported failure: the model has "
+                    f"rebuild errors (use list_features / get_feature_status)",
+                    SwErrors.swUnknownError,
+                    {"force": force, "result": False})
+            return self._result(True, f"{kind} rebuild done",
+                SwErrors.swSuccess, {"force": force, "result": True})
         except Exception as e:
             logger.error(f"rebuild_document error: {e}\n{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swUnknownError)

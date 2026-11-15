@@ -43,6 +43,26 @@ ERROR_DEFAULTS = {
     "INVALID_PLAN": ("validate_plan", True),
     "INVARIANT_FAILED": ("validate_invariants", True),
     "CAPABILITY_UNAVAILABLE": ("capability", False),
+    "INVALID_INPUT": ("validate_input", True),
+    "SELECTION_FAILED": ("selection", True),
+    "NOT_FOUND": ("lookup", True),
+    "NO_ACTIVE_DOCUMENT": ("preflight", True),
+    "FILE_EXISTS": ("preflight", True),
+    "WRONG_DOCUMENT_TYPE": ("preflight", True),
+    "REBUILD_ERRORS": ("verify_rebuild", True),
+    "BUSY": ("concurrency", True),
+}
+
+# Fallback when no message keyword matches: map the legacy SwErrors name to
+# a specific structured code instead of mislabelling everything as a COM
+# member mismatch.
+LEGACY_NAME_CODES = {
+    "swInvalidInput": "INVALID_INPUT",
+    "swInvalidFileType": "INVALID_INPUT",
+    "swSelectionError": "SELECTION_FAILED",
+    "swFileNotFoundError": "NOT_FOUND",
+    "swNoActiveDocument": "NO_ACTIVE_DOCUMENT",
+    "swFileSaveError": "DOCUMENT_UNSAVED",
 }
 
 
@@ -99,9 +119,15 @@ def enrich_legacy_error(result: Dict[str, Any]) -> Dict[str, Any]:
         ("NOT CLOSED", "SKETCH_OPEN_CONTOUR"),
         ("SAVE FAILED", "DOCUMENT_UNSAVED"),
         ("FREEZE BAR", "FREEZE_BAR_STATE_INVALID"),
+        ("ALREADY EXISTS", "FILE_EXISTS"),
+        ("REQUIRE A PART", "WRONG_DOCUMENT_TYPE"),
+        ("DOES NOT MATCH THE ACTIVE DOCUMENT TYPE", "WRONG_DOCUMENT_TYPE"),
     ]
     code = next((candidate for needle, candidate in mappings
-                 if needle in upper), "COM_MEMBER_MISMATCH")
+                 if needle in upper), None)
+    if code is None:
+        code = LEGACY_NAME_CODES.get(result.get("error_name"),
+                                     "COM_MEMBER_MISMATCH")
     data["error"] = structured_error(
         code, message, com_hresult=data.get("com_hresult"),
         details={"legacy_error_code": result.get("error_code"),

@@ -502,7 +502,11 @@ class GeometryProbeOperations:
             created_sketch = False
             if sk_mgr.ActiveSketch is None:
                 if plane:
-                    plane_name = SwPlanes.get(plane)
+                    plane_name = self.resolve_plane_name(doc, plane)
+                    if plane_name is None:
+                        return self._result(False,
+                            f"Unknown plane '{plane}'",
+                            SwErrors.swInvalidInput, {"plane": plane})
                     if not select_by_id2(doc, plane_name, "PLANE"):
                         return self._result(False,
                             f"Could not select {plane_name}",

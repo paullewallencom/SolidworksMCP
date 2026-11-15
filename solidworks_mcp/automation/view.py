@@ -1344,7 +1344,7 @@ class ViewOperations:
 
             # Resolve plane feature
             if plane and plane.lower() in ("front", "top", "right"):
-                plane_name = SwPlanes.get(plane)
+                plane_name = self.resolve_plane_name(doc, plane)
             else:
                 plane_name = plane
             plane_feat = self._find_feature(doc, plane_name)
