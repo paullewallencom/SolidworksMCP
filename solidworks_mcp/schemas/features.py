@@ -324,11 +324,15 @@ TOOLS = [
     Tool(
         name="export_file",
         description="Export the active document by extension: STEP, STL, "
-                    "IGES, Parasolid (.x_t/.x_b), 3MF, SAT, WRL, PLY, etc.",
+                    "IGES, Parasolid (.x_t/.x_b), 3MF, SAT, WRL, PLY, etc. "
+                    "Refuses to overwrite an existing file unless "
+                    "overwrite=true and verifies the output was freshly written.",
         inputSchema={
             "type": "object",
             "properties": {
-                "filepath": {"type": "string", "description": "Output path; extension selects format"}
+                "filepath": {"type": "string", "description": "Output path; extension selects format"},
+                "overwrite": {"type": "boolean", "default": False,
+                              "description": "Allow replacing an existing file"}
             },
             "required": ["filepath"]
         }

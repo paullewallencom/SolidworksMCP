@@ -535,6 +535,88 @@ class ConfigPropertiesOperations:
             return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
 
     # ========================================================================
+    # Bounding box (Part: bodies, Assembly: components)
+    # ========================================================================
+
+    def get_bounding_box(self, names: Optional[List[str]] = None,
+                         visible_only: bool = False,
+                         unit: str = None) -> Dict:
+        """
+        Bounding box of the active Part (union of solid body boxes) or
+        Assembly (union of top-level component boxes). Read-only.
+
+        IPartDoc.GetPartBox does not exist for assemblies, so assemblies use
+        IComponent2.GetBox(True, False) per component.
+        """
+        try:
+            doc, err = self.get_active_doc()
+            if err:
+                return err
+
+            doc_type = com_get(doc, "GetType", default=-1)
+            wanted = set(names) if names else None
+            boxes = []     # (label, [x0,y0,z0,x1,y1,z1]) in meters
+            seen = []
+
+            if doc_type == int(SwDocumentTypes.swDocPART):
+                for body in self._get_solid_bodies(doc, include_hidden=not visible_only):
+                    nm = com_get(body, "Name", default="?")
+                    seen.append(nm)
+                    if wanted is not None and nm not in wanted:
+                        continue
+                    box = com_get(body, "GetBodyBox", default=None)
+                    if box and len(box) >= 6:
+                        boxes.append((nm, [float(v) for v in box[:6]]))
+            elif doc_type == int(SwDocumentTypes.swDocASSEMBLY):
+                comps = com_get(doc, "GetComponents", True, default=None) or []
+                for comp in comps:
+                    c2 = typed(comp, "IComponent2") or comp
+                    nm = com_get(c2, "Name2", default="?")
+                    seen.append(nm)
+                    if wanted is not None and nm not in wanted:
+                        continue
+                    if com_get(c2, "IsSuppressed", default=False):
+                        continue
+                    box = c2.GetBox(True, False)
+                    if box and len(box) >= 6:
+                        boxes.append((nm, [float(v) for v in box[:6]]))
+            else:
+                return self._result(False,
+                    "get_bounding_box supports Part and Assembly documents",
+                    SwErrors.swInvalidInput)
+
+            if wanted is not None:
+                missing = sorted(wanted - set(seen))
+                if missing:
+                    return self._result(False,
+                        f"Not found: {missing}. Existing: {seen}",
+                        SwErrors.swSelectionError,
+                        {"existing": seen, "missing": missing})
+            if not boxes:
+                return self._result(False, "No geometry found for a bounding box",
+                    SwErrors.swSelectionError, {"existing": seen})
+
+            lo = [min(b[1][i] for b in boxes) for i in range(3)]
+            hi = [max(b[1][i + 3] for b in boxes) for i in range(3)]
+            conv = lambda v: round(self._units.from_meters(v, unit), 4)
+            unit_str = unit or self._units.default_unit.value
+            data = {
+                "min": [conv(v) for v in lo],
+                "max": [conv(v) for v in hi],
+                "size": [conv(h - l) for l, h in zip(lo, hi)],
+                "unit": unit_str,
+                "items": len(boxes),
+                "document_type": "assembly" if doc_type == int(SwDocumentTypes.swDocASSEMBLY) else "part",
+            }
+            return self._result(True,
+                f"Bounding box size {data['size']} {unit_str}",
+                SwErrors.swSuccess, data)
+        except Exception as e:
+            logger.error("get_bounding_box error: %s\n%s", e,
+                         traceback.format_exc())
+            return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
+    # ========================================================================
     # Rebuild
     # ========================================================================
 

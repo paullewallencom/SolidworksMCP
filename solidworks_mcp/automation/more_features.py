@@ -832,7 +832,7 @@ class MoreFeatureOperations:
     # Export
     # ========================================================================
 
-    def export_file(self, filepath: str) -> Dict:
+    def export_file(self, filepath: str, overwrite: bool = True) -> Dict:
         """
         Export the active document to a neutral format by extension:
         STEP (.step/.stp), STL (.stl), IGES (.igs/.iges), Parasolid (.x_t/.x_b),
@@ -840,6 +840,8 @@ class MoreFeatureOperations:
 
         Args:
             filepath: Output path; the extension selects the format.
+            overwrite: Allow replacing an existing file (the MCP tool layer
+                defaults this to False; internal callers True).
         """
         try:
             doc, err = self.get_active_doc()
@@ -847,19 +849,28 @@ class MoreFeatureOperations:
                 return err
 
             filepath = os.path.abspath(filepath)
-            out_dir = os.path.dirname(filepath)
-            if out_dir and not os.path.exists(out_dir):
-                os.makedirs(out_dir)
-
             ext = os.path.splitext(filepath)[1].lower()
             supported = (".step", ".stp", ".stl", ".igs", ".iges", ".x_t",
                          ".x_b", ".3mf", ".sat", ".wrl", ".ply", ".pdf",
-                         ".dxf", ".dwg", ".parasolid")
+                         ".dxf", ".dwg")
             if ext not in supported:
                 return self._result(False,
                     f"Unsupported export extension '{ext}'. "
                     f"Supported: {supported}",
                     SwErrors.swInvalidFileType)
+
+            existed = os.path.exists(filepath)
+            if existed and not overwrite:
+                return self._result(False,
+                    f"File already exists: {filepath}. Pass overwrite=true "
+                    f"to replace it.", SwErrors.swInvalidInput,
+                    {"path": filepath})
+            before = ((os.path.getmtime(filepath), os.path.getsize(filepath))
+                      if existed else None)
+
+            out_dir = os.path.dirname(filepath)
+            if out_dir and not os.path.exists(out_dir):
+                os.makedirs(out_dir)
 
             errors = win32com.client.VARIANT(
                 pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
@@ -884,6 +895,16 @@ class MoreFeatureOperations:
                 return self._result(False,
                     f"Export failed (errors={errors.value})",
                     SwErrors.swExportError, {"errors": errors.value})
+            # A stale file from an earlier run must not pass as success.
+            if before is not None and (os.path.getmtime(filepath),
+                                       os.path.getsize(filepath)) == before:
+                return self._result(False,
+                    f"Export reported success but the existing file was not "
+                    f"updated: {filepath}", SwErrors.swExportError)
+            if os.path.getsize(filepath) == 0:
+                return self._result(False,
+                    f"Export produced an empty file: {filepath}",
+                    SwErrors.swExportError)
 
             return self._result(True, f"Exported: {filepath}",
                               SwErrors.swSuccess,

@@ -35,11 +35,16 @@ TOOLS = [
     Tool(
         name="save_document",
         description="Save the active document. Save3 handled with proper "
-                    "out-parameters (no Type mismatch on SW2026).",
+                    "out-parameters (no Type mismatch on SW2026). Refuses to overwrite an "
+                    "existing different file unless overwrite=true, checks the "
+                    "extension against the document type, and verifies the "
+                    "file on disk afterwards.",
         inputSchema={
             "type": "object",
             "properties": {
-                "filepath": {"type": "string", "description": "Path to save (optional for Save As)"}
+                "filepath": {"type": "string", "description": "Path to save (optional for Save As)"},
+                "overwrite": {"type": "boolean", "default": False,
+                              "description": "Allow replacing an existing different file"}
             },
             "required": []
         }

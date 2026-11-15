@@ -191,6 +191,26 @@ TOOLS = [
         }
     ),
 
+    # ---- Bounding box ----
+    Tool(
+        name="get_bounding_box",
+        description="Axis-aligned bounding box (min/max/size) of the active "
+                    "Part (union of solid body boxes) or Assembly (union of "
+                    "component boxes). Read-only. Optionally restrict to "
+                    "named components (assembly) or bodies (part).",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "names": {"type": "array", "items": {"type": "string"},
+                          "description": "Component names (assembly, e.g. 'Bracket-1') or body names (part); all if omitted"},
+                "visible_only": {"type": "boolean", "default": False,
+                                 "description": "Part: skip hidden bodies"},
+                "unit": {"type": "string"}
+            },
+            "required": []
+        }
+    ),
+
     # ---- Rebuild ----
     Tool(
         name="rebuild_document",

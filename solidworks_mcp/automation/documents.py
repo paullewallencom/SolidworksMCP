@@ -205,7 +205,8 @@ class DocumentOperations:
             logger.error(f"Open document error: {e}\n{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swFileLoadError)
 
-    def save_document(self, filepath: str = None) -> Dict:
+    def save_document(self, filepath: str = None,
+                      overwrite: bool = True) -> Dict:
         """
         Save the active document
         FIXED v4.1: Use doc.SaveAs() as primary method (avoids COM type mismatch
@@ -213,6 +214,8 @@ class DocumentOperations:
 
         Args:
             filepath: Path to save (None = save in place)
+            overwrite: Allow replacing an existing different file (the MCP
+                tool layer defaults this to False; internal callers True)
 
         Returns:
             Result dictionary
@@ -225,6 +228,32 @@ class DocumentOperations:
             if filepath:
                 # Ensure absolute path
                 filepath = os.path.abspath(filepath)
+
+                # Guard: extension must match the document type, and an
+                # existing different file must not be clobbered silently.
+                ext = os.path.splitext(filepath)[1].lower()
+                doc_type = com_get(doc, "GetType", default=-1)
+                native = {int(SwDocumentTypes.swDocPART): ".sldprt",
+                          int(SwDocumentTypes.swDocASSEMBLY): ".sldasm",
+                          int(SwDocumentTypes.swDocDRAWING): ".slddrw"}
+                if (ext in (".sldprt", ".sldasm", ".slddrw")
+                        and native.get(doc_type) not in (None, ext)):
+                    return self._result(False,
+                        f"Extension '{ext}' does not match the active "
+                        f"document type (expected '{native.get(doc_type)}')",
+                        SwErrors.swInvalidFileType)
+                current = self._get_doc_path(doc)
+                same_file = bool(current) and (
+                    os.path.normcase(os.path.abspath(current))
+                    == os.path.normcase(filepath))
+                if (os.path.exists(filepath) and not overwrite
+                        and not same_file):
+                    return self._result(False,
+                        f"File already exists: {filepath}. Pass "
+                        f"overwrite=true to replace it.",
+                        SwErrors.swInvalidInput, {"path": filepath})
+                before_mtime = (os.path.getmtime(filepath)
+                                if os.path.exists(filepath) else None)
 
                 # Ensure directory exists
                 dir_path = os.path.dirname(filepath)
@@ -278,10 +307,26 @@ class DocumentOperations:
                     return self._result(False, "Save failed - all methods attempted",
                                       SwErrors.swFileSaveError)
 
+                # Read-back: the file must exist and be freshly written.
+                if not os.path.exists(filepath):
+                    return self._result(False,
+                        f"Save reported success but file is missing: {filepath}",
+                        SwErrors.swFileSaveError)
+                if (before_mtime is not None
+                        and os.path.getmtime(filepath) <= before_mtime):
+                    return self._result(False,
+                        f"Save reported success but file was not updated: "
+                        f"{filepath}", SwErrors.swFileSaveError)
+
                 return self._result(True, f"Saved: {filepath} [{method_used}]",
                                   SwErrors.swSuccess,
                                   {"path": filepath, "method": method_used})
             else:
+                if not self._get_doc_path(doc):
+                    return self._result(False,
+                        "Document has never been saved - pass a filepath "
+                        "(in-place save would open a dialog).",
+                        SwErrors.swFileSaveError)
                 # Save in place. Save3 has [in,out] errors/warnings params:
                 # the typed wrapper requires explicit placeholders and
                 # returns a tuple (ok, errors, warnings); calling the
