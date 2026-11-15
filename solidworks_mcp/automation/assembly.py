@@ -45,9 +45,9 @@ SW_CONFIG_EXISTING_CONFIG = 2
 SW_COMPONENT_SUPPRESSED = 0
 SW_COMPONENT_FULLY_RESOLVED = 2
 
-# swDeleteSelectionOptions_e: absorbed + children
-SW_DELETE_ABSORBED = 1
-SW_DELETE_CHILDREN = 2
+# swDeleteSelectionOptions_e (verified against swconst.tlb)
+SW_DELETE_CHILDREN = 1
+SW_DELETE_ABSORBED = 2
 
 # swComponentSuppressionState_e
 SUPPRESSION_STATES = {
@@ -75,7 +75,9 @@ class AssemblyOperations:
 
     MATE_TYPES = {
         "coincident": 0, "concentric": 1, "perpendicular": 2, "parallel": 3,
-        "tangent": 4, "distance": 5, "angle": 6, "lock": 16, "width": 18,
+        "tangent": 4, "distance": 5, "angle": 6, "lock": 16, "width": 11,
+        "symmetric": 8, "gear": 10, "slot": 21, "hinge": 22,
+        "profile_center": 24,
     }
     MATE_TYPE_NAMES = {value: key for key, value in MATE_TYPES.items()}
 
@@ -774,7 +776,7 @@ class AssemblyOperations:
                     SwErrors.swSelectionError)
 
             try:
-                doc.Extension.DeleteSelection2(SW_DELETE_ABSORBED)
+                doc.Extension.DeleteSelection2(0)
             except Exception as exc:
                 logger.debug(f"DeleteSelection2 failed: {exc}")
             com_get(doc, "EditRebuild3", default=False)
@@ -948,7 +950,7 @@ class AssemblyOperations:
                     f"Component '{name}' could not be selected",
                     SwErrors.swSelectionError)
 
-            options = SW_DELETE_ABSORBED
+            options = 0
             if delete_children:
                 options |= SW_DELETE_CHILDREN
             try:

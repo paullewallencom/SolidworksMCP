@@ -1079,6 +1079,13 @@ class ViewOperations:
         section_screenshot.
         """
         path = os.path.abspath(path)
+        # Only ever delete/overwrite image files: a wrong extension (e.g.
+        # "model.sldprt") must never reach os.remove / SaveAs3.
+        if os.path.splitext(path)[1].lower() not in (
+                ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"):
+            return self._result(False,
+                f"Refusing screenshot path with non-image extension: {path}",
+                SwErrors.swInvalidInput)
         out_dir = os.path.dirname(path)
         if out_dir and not os.path.exists(out_dir):
             os.makedirs(out_dir)

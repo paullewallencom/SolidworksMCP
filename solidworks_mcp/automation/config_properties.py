@@ -12,7 +12,7 @@ import traceback
 from typing import Dict, List, Optional
 
 from ..constants import SwErrors, SwDocumentTypes
-from .com_utils import com_get
+from .com_utils import com_get, typed
 
 logger = logging.getLogger(__name__)
 
@@ -329,16 +329,41 @@ class ConfigPropertiesOperations:
                 return self._result(False,
                     f"Dimension '{dimension_name}' not found", SwErrors.swSelectionError)
 
+            import math
             if is_angle:
-                import math
                 system_value = math.radians(float(value))
             else:
                 system_value = self._units.to_meters(float(value), unit)
 
-            ok = com_get(dim, "SystemValue", system_value, default=None)
+            if not math.isfinite(system_value):
+                return self._result(False, "value must be a finite number",
+                    SwErrors.swInvalidInput)
+
+            # com_get(dim, "SystemValue", v) only READS the property and
+            # silently ignores v, so the write must be explicit.
+            # SetSystemValue3(value, swSetValue_InThisConfiguration=1, None)
+            wrote = False
+            dim_t = typed(dim, "IDimension")
+            if dim_t is not None:
+                try:
+                    dim_t.SetSystemValue3(system_value, 1, None)
+                    wrote = True
+                except Exception as exc:
+                    logger.debug(f"SetSystemValue3 failed: {exc}")
+            if not wrote:
+                try:
+                    dim.SystemValue = system_value
+                except Exception as exc:
+                    logger.debug(f"SystemValue assignment failed: {exc}")
             com_get(doc, "EditRebuild3", default=False)
 
             new_raw = com_get(dim, "SystemValue", default=None)
+            if new_raw is None or abs(float(new_raw) - system_value) > 1e-9:
+                return self._result(False,
+                    f"Dimension '{dimension_name}' was not changed "
+                    f"(requested {system_value} m, read back {new_raw})",
+                    SwErrors.swUnknownError,
+                    {"requested_m": system_value, "readback_m": new_raw})
             readback = (math.degrees(float(new_raw)) if is_angle
                        else self._units.from_meters(float(new_raw), unit)) if new_raw is not None else None
 

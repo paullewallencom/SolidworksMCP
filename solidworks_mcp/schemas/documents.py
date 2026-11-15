@@ -49,11 +49,14 @@ TOOLS = [
         description="Close the active document. RECOVERY: close_document("
                     "save=false) then open_document reverts the model to the "
                     "untouched on-disk copy (use after Freeze Bar / in-memory "
-                    "corruption).",
+                    "corruption). Refuses to close a document with unsaved "
+                    "changes unless save=true or discard_changes=true.",
         inputSchema={
             "type": "object",
             "properties": {
-                "save": {"type": "boolean", "default": False, "description": "Save before closing"}
+                "save": {"type": "boolean", "default": False, "description": "Save before closing (aborts if save fails)"},
+                "discard_changes": {"type": "boolean", "default": False,
+                                    "description": "Allow closing a dirty document without saving"}
             },
             "required": []
         }

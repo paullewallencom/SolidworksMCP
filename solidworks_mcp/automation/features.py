@@ -329,7 +329,7 @@ class FeatureOperations:
             # Determine end condition
             if through_all:
                 if both_directions:
-                    end_cond = 2  # swEndCondThroughAllBoth
+                    end_cond = int(SwEndConditions.swEndCondThroughAllBoth)
                 else:
                     end_cond = 1  # swEndCondThroughAll
                 cut_depth = 0

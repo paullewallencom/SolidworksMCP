@@ -338,12 +338,15 @@ class DocumentOperations:
             logger.error(f"Save error: {e}\n{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swFileSaveError)
 
-    def close_document(self, save: bool = False) -> Dict:
+    def close_document(self, save: bool = False,
+                       discard_changes: bool = False) -> Dict:
         """
         Close the active document
 
         Args:
-            save: Save before closing
+            save: Save before closing (abort if the save fails)
+            discard_changes: Required to close a document with unsaved
+                changes when save=False (guards against silent data loss)
 
         Returns:
             Result dictionary
@@ -351,16 +354,45 @@ class DocumentOperations:
         try:
             doc, err = self.get_active_doc()
             if err:
-                return self._result(True, "No document to close")
+                # Only "nothing open" is a benign no-op; a connection
+                # failure must not be reported as a successful close.
+                if err.get("error_code") == int(SwErrors.swNoActiveDocument):
+                    return self._result(True, "No document to close")
+                return err
 
             title = self._get_doc_title(doc)
 
             if save:
                 # Reuse save_document: raw doc.Save3(0,0,0) mishandles the
                 # [in,out] errors/warnings params (Type mismatch on SW2026)
-                self.save_document()
+                saved = self.save_document()
+                if not saved.get("success"):
+                    saved["message"] = (f"Not closed - save failed: "
+                                        f"{saved.get('message')}")
+                    return saved
+            elif not discard_changes:
+                dirty = com_get(doc, "GetSaveFlag", default=False)
+                if dirty:
+                    return self._result(False,
+                        f"'{title}' has unsaved changes. Pass save=true to "
+                        f"save them, or discard_changes=true to close "
+                        f"without saving.", SwErrors.swInvalidInput,
+                        {"document": title, "unsaved_changes": True})
 
             self._sw_app.CloseDoc(title)
+
+            # Verify it is really gone
+            still_open = False
+            try:
+                nxt = self._sw_app.ActiveDoc
+                still_open = (nxt is not None and
+                              self._get_doc_title(nxt) == title)
+            except Exception:
+                pass
+            if still_open:
+                return self._result(False,
+                    f"'{title}' is still open after CloseDoc",
+                    SwErrors.swUnknownError, {"document": title})
 
             return self._result(True, f"Closed: {title}",
                               SwErrors.swSuccess, {"document": title})

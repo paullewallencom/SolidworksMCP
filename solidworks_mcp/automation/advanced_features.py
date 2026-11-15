@@ -217,8 +217,8 @@ class AdvancedFeatureOperations:
 
         if not self._select_feature(doc, feat, name):
             return False
-        # swDelete_Absorbed=1 | swDelete_Children=2
-        option = 3 if delete_absorbed else 0
+        # swDeleteSelectionOptions_e: Children=1, Absorbed=2 (swconst.tlb)
+        option = 2 if delete_absorbed else 0
         deleted = False
         try:
             deleted = bool(doc.Extension.DeleteSelection2(option))

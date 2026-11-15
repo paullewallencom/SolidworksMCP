@@ -74,15 +74,18 @@ class SwPlanes:
 # ============================================================================
 
 class SwEndConditions(IntEnum):
-    """Extrusion end conditions"""
+    """Extrusion end conditions (values verified against swconst.tlb)"""
     swEndCondBlind = 0
     swEndCondThroughAll = 1
-    swEndCondThroughAllBoth = 2
-    swEndCondThroughNext = 3
-    swEndCondUpToVertex = 4
-    swEndCondUpToSurface = 5
+    swEndCondThroughNext = 2
+    swEndCondUpToVertex = 3
+    swEndCondUpToSurface = 4
+    swEndCondOffsetFromSurface = 5
     swEndCondMidPlane = 6
-    swEndCondOffsetFromSurface = 7
+    swEndCondUpToBody = 7
+    swEndCondThroughAllBoth = 9
+    swEndCondUpToSelection = 10
+    swEndCondUpToNext = 11
 
 
 # ============================================================================
@@ -99,7 +102,8 @@ class SwMateTypes(IntEnum):
     swMateDISTANCE = 5
     swMateANGLE = 6
     swMateLOCK = 16
-    swMateWIDTH = 18
+    swMateWIDTH = 11
+    swMateLINEARCOUPLER = 18
 
 
 # ============================================================================

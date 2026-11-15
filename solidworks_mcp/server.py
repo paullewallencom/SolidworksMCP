@@ -1029,7 +1029,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             result = sw_automation.save_document(arguments.get("filepath"))
 
         elif name == "close_document":
-            result = sw_automation.close_document(arguments.get("save", False))
+            result = sw_automation.close_document(
+                arguments.get("save", False),
+                arguments.get("discard_changes", False))
 
         elif name == "get_document_info":
             result = sw_automation.get_document_info()

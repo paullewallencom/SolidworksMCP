@@ -7,6 +7,7 @@ Handle unit conversions for SolidWorks API (which uses meters internally).
 from enum import Enum
 from typing import Union, Tuple
 import logging
+import math
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,7 @@ class UnitConverter:
         """Set default unit"""
         self._default_unit = self._parse_unit(value)
 
-    def _parse_unit(self, unit: Union[str, Unit]) -> Unit:
+    def _parse_unit(self, unit: Union[str, Unit], strict: bool = False) -> Unit:
         """
         Parse unit string to Unit enum
 
@@ -105,6 +106,9 @@ class UnitConverter:
             if unit_lower in UNIT_ALIASES:
                 return UNIT_ALIASES[unit_lower]
 
+        if strict:
+            raise ValueError(
+                f"Unknown unit '{unit}'. Valid: {sorted(UNIT_ALIASES)}")
         logger.warning(f"Unknown unit '{unit}', using millimeters")
         return Unit.MILLIMETER
 
@@ -126,8 +130,11 @@ class UnitConverter:
         if unit is None:
             parsed_unit = self._default_unit
         else:
-            parsed_unit = self._parse_unit(unit)
+            # Explicit units are strict: a typo must not silently become mm.
+            parsed_unit = self._parse_unit(unit, strict=True)
 
+        if not math.isfinite(value):
+            raise ValueError(f"Value must be a finite number, got {value!r}")
         return value * TO_METERS[parsed_unit]
 
     def from_meters(self, value: float, unit: str = None) -> float:
@@ -148,7 +155,7 @@ class UnitConverter:
         if unit is None:
             parsed_unit = self._default_unit
         else:
-            parsed_unit = self._parse_unit(unit)
+            parsed_unit = self._parse_unit(unit, strict=True)
 
         return value * FROM_METERS[parsed_unit]
 
