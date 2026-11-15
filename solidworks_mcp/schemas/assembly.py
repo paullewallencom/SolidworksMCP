@@ -135,7 +135,9 @@ TOOLS = [
             "properties": {
                 "name": {"type": "string"},
                 "delete_children": {"type": "boolean", "default": False,
-                                    "description": "Also delete features that depend on it"}
+                                    "description": "Also delete features that depend on it"},
+                "dry_run": {"type": "boolean", "default": False,
+                            "description": "Only list the mates that use the component; delete nothing"}
             },
             "required": ["name"]
         }

@@ -390,7 +390,19 @@ class AssemblyOperations:
             # The document must be open in SOLIDWORKS before it can be
             # instanced; OpenDoc6 with a silent/read-only load keeps the UI
             # from stacking windows.
+            assembly_title = str(com_get(doc, "GetTitle", default="") or "")
             opened = self._preload_component_document(path, configuration)
+            if opened and assembly_title:
+                # Opening the part makes it the active document; put the
+                # assembly back so AddComponent5 and later calls target it.
+                reactivated = self.activate_document(assembly_title)
+                doc, err = self._require_assembly()
+                if err:
+                    return self._result(False,
+                        f"Preloaded {os.path.basename(path)} but the "
+                        f"assembly '{assembly_title}' is no longer the "
+                        f"active document ({reactivated.get('message')})",
+                        SwErrors.swUnknownError)
 
             config_option = (SW_CONFIG_EXISTING_CONFIG if configuration
                              else SW_CONFIG_CURRENT_SELECTED)
@@ -917,14 +929,35 @@ class AssemblyOperations:
                 missing.append(name)
         return found, missing
 
+    def _mates_referencing(self, doc, component) -> List[str]:
+        """Names of the mates that use the given component."""
+        target = str(com_get(component, "Name2", default="") or "")
+        found = []
+        for mate_feature in self._iter_mate_features(doc):
+            mate = com_get(mate_feature, "GetSpecificFeature2", default=None)
+            count = com_get(mate, "GetMateEntityCount", default=0)                 if mate is not None else 0
+            for index in range(int(count or 0)):
+                entity = com_get(mate, "MateEntity", index, default=None)
+                reference = com_get(entity, "ReferenceComponent",
+                                    default=None) if entity else None
+                if reference is not None and str(com_get(
+                        reference, "Name2", default="")) == target:
+                    found.append(str(com_get(mate_feature, "Name",
+                                             default="?")))
+                    break
+        return found
+
     def delete_component(self, name: str,
-                         delete_children: bool = False) -> Dict:
+                         delete_children: bool = False,
+                         dry_run: bool = False) -> Dict:
         """
         Delete a component from the assembly.
 
         Args:
             name: Component name as reported by list_components
             delete_children: Also delete features that depend on it
+            dry_run: Only report which mates use the component; delete
+                nothing
         """
         try:
             doc, err = self._require_assembly()
@@ -942,6 +975,14 @@ class AssemblyOperations:
                 return self._result(False,
                     f"Component '{name}' not found. Existing: {existing}",
                     SwErrors.swSelectionError, {"existing_components": existing})
+
+            mates = self._mates_referencing(doc, component)
+            if dry_run:
+                return self._result(True,
+                    f"Dry run: deleting '{name}' would also remove "
+                    f"{len(mates)} mate(s)", SwErrors.swSuccess,
+                    {"dry_run": True, "component": name, "mates": mates,
+                     "delete_children": delete_children})
 
             doc.ClearSelection2(True)
             found, missing = self._select_components(doc, [name])
@@ -971,7 +1012,8 @@ class AssemblyOperations:
             return self._result(True, f"Component '{name}' deleted",
                 SwErrors.swSuccess,
                 {"deleted": name, "remaining_components": remaining,
-                 "component_count": len(remaining)})
+                 "component_count": len(remaining),
+                 "mates_removed": mates})
         except Exception as e:
             logger.error(f"delete_component error: {e}\n{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swUnknownError)

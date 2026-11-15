@@ -466,7 +466,7 @@ def _ignored_arguments(name: str, arguments: dict) -> list:
 
 
 def _is_effectively_mutating(name: str, arguments: dict) -> bool:
-    if name == "delete_feature" and (arguments or {}).get("dry_run"):
+    if name in ("delete_feature", "delete_component")             and (arguments or {}).get("dry_run"):
         return False
     if name == "image_to_sketch":
         commit_mode = ((arguments or {}).get("commit") or {}).get(
@@ -1670,7 +1670,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         elif name == "delete_component":
             result = sw_automation.delete_component(
                 arguments.get("name"),
-                arguments.get("delete_children", False))
+                arguments.get("delete_children", False),
+                arguments.get("dry_run", False))
 
         elif name == "replace_component":
             result = sw_automation.replace_component(
