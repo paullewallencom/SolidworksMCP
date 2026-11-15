@@ -447,6 +447,24 @@ def format_result(r: Dict) -> str:
     return "\n".join(lines)
 
 
+_SCHEMA_PROPERTIES: Dict[str, set] = {}
+
+
+def _ignored_arguments(name: str, arguments: dict) -> list:
+    """Argument keys that are not in the tool's input schema (typos, params
+    that do not exist yet) - reported instead of silently dropped."""
+    if not arguments:
+        return []
+    if not _SCHEMA_PROPERTIES:
+        for tool in augment_tool_schemas(list(TOOL_SCHEMAS) + NEW_TOOLS):
+            _SCHEMA_PROPERTIES[tool.name] = set(
+                (tool.inputSchema or {}).get("properties", {}))
+    known = _SCHEMA_PROPERTIES.get(name)
+    if known is None:
+        return []
+    return sorted(key for key in arguments if key not in known)
+
+
 def _is_effectively_mutating(name: str, arguments: dict) -> bool:
     if name == "image_to_sketch":
         commit_mode = ((arguments or {}).get("commit") or {}).get(
@@ -1922,6 +1940,14 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     f"Budget limit exceeded: {violation['limit']}",
                     details={"budget": violation,
                              "operation_result": result})
+        ignored = _ignored_arguments(name, arguments)
+        if ignored:
+            result.setdefault("data", {}).setdefault(
+                "warnings", []).append({
+                    "code": "IGNORED_ARGUMENTS",
+                    "message": "These arguments are not part of the tool "
+                               "schema and had no effect",
+                    "arguments": ignored})
         result.setdefault("data", {})["server_elapsed_ms"] = round(
             elapsed * 1000, 3)
         logger.info(f"Result: success={result['success']}")

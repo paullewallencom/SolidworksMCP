@@ -485,6 +485,8 @@ MUTATING_TOOLS = {
     "insert_drawing_view", "insert_standard_views", "insert_section_view",
     "insert_detail_view", "set_view_scale", "insert_model_annotations",
     "insert_bom_table",
+    # write files to disk
+    "take_screenshot", "section_screenshot",
 } | (NEW_TOOL_NAMES - {"analyze_sketch_dof", "get_session_metrics",
                        "get_capabilities", "export_sketch_geometry",
                        "render_sketch_svg", "compare_sketches",
@@ -500,17 +502,48 @@ FIRST_GEOMETRY_TOOLS = {
 }
 
 
+# Value constraints applied to existing schema properties. Enforced by the
+# MCP library's input validation, so nonsensical values (zero/negative radius,
+# 1-instance patterns, angles outside the legal range) are rejected before
+# touching SolidWorks.
+_POSITIVE = {"exclusiveMinimum": 0}
+SCHEMA_CONSTRAINTS = {
+    "extrude_sketch": {"depth": _POSITIVE},
+    "cut_extrude": {"depth": _POSITIVE},
+    "fillet_edges": {"radius": _POSITIVE},
+    "chamfer_edges": {"distance": _POSITIVE,
+                      "angle": {"exclusiveMinimum": 0, "exclusiveMaximum": 90}},
+    "shell": {"thickness": _POSITIVE},
+    "revolve_boss": {"angle": {"exclusiveMinimum": 0, "maximum": 360},
+                     "thin_thickness": _POSITIVE},
+    "linear_pattern": {"count": {"minimum": 2}, "count2": {"minimum": 1}},
+    "circular_pattern": {"count": {"minimum": 2},
+                         "angle": {"exclusiveMinimum": 0, "maximum": 360}},
+    "simple_hole": {"diameter": _POSITIVE, "depth": _POSITIVE},
+}
+
+
+def _apply_schema_constraints(tool):
+    for prop, extra in SCHEMA_CONSTRAINTS.get(tool.name, {}).items():
+        properties = tool.inputSchema.get("properties", {})
+        if prop in properties:
+            properties[prop].update(extra)
+
+
 def augment_tool_schemas(tools):
     for tool in tools:
+        _apply_schema_constraints(tool)
         if tool.name not in MUTATING_TOOLS:
             continue
         properties = tool.inputSchema.setdefault("properties", {})
-        properties.setdefault("allow_unsaved_document", {
-            "type": "boolean", "default": False,
-            "description": "Explicitly allow first geometry in an unsaved document"})
-        properties.setdefault("save_path", {
-            "type": "string",
-            "description": "Save unsaved document before first geometry"})
+        if tool.name in FIRST_GEOMETRY_TOOLS:
+            # Only these tools run the first-geometry unsaved-document guard.
+            properties.setdefault("allow_unsaved_document", {
+                "type": "boolean", "default": False,
+                "description": "Explicitly allow first geometry in an unsaved document"})
+            properties.setdefault("save_path", {
+                "type": "string",
+                "description": "Save unsaved document before first geometry"})
         properties.setdefault("budget", {
             "type": "object", "additionalProperties": True,
             "description": "Stop-loss limits"})

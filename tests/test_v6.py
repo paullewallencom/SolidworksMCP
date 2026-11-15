@@ -418,6 +418,23 @@ class V6Tests(unittest.TestCase):
             automation.resolve_plane_name(doc, "Sağ Düzlem"), "Sağ Düzlem")
         self.assertIsNone(automation.resolve_plane_name(doc, "bogus"))
 
+    def test_ignored_arguments_and_schema_constraints(self):
+        from solidworks_mcp.server import _ignored_arguments
+        self.assertEqual(
+            _ignored_arguments("fillet_edges", {"radius": 2, "raduis": 3}),
+            ["raduis"])
+        self.assertEqual(_ignored_arguments("fillet_edges", {"radius": 2}), [])
+        tools = {t.name: t for t in asyncio.run(list_tools())}
+        radius = tools["fillet_edges"].inputSchema["properties"]["radius"]
+        self.assertEqual(radius["exclusiveMinimum"], 0)
+        count = tools["linear_pattern"].inputSchema["properties"]["count"]
+        self.assertEqual(count["minimum"], 2)
+        for name in ("take_screenshot", "section_screenshot"):
+            self.assertTrue(_is_effectively_mutating(name, {}), name)
+        props = tools["fillet_edges"].inputSchema["properties"]
+        self.assertNotIn("save_path", props)
+        self.assertIn("save_path", tools["advanced_extrude"].inputSchema["properties"])
+
     def test_dimension_guard_restores_user_setting(self):
         automation = FakeAutomation()
         with automation.dimension_input_guard("operation_scoped") as guard:
