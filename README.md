@@ -136,6 +136,20 @@ no geometry is deleted rather than left in the tree.
 configuration that was never activated, so the active configuration is read
 back afterwards.
 
+### Workflow and control (13 tools)
+
+`clear_selection`, `get_selection`, `select_by_name`, `measure`,
+`list_rebuild_errors`, `undo`, `suppress_feature`, `unsuppress_feature`,
+`set_rollback`, `add_configuration`, `delete_configuration`,
+`activate_document` and `get_document_units`. State-changing tools verify
+the result by reading it back.
+
+Material names are localized to the SolidWorks UI language (a Turkish
+install wants `1060 Alaşım`, not `1060 Alloy`); `set_material` fails with
+a hint instead of silently keeping the old material. Default plane names are
+localized too, so `create_sketch("Front")` resolves the real plane from the
+feature tree.
+
 ### Desktop application
 
 `solidworks_mcp_app/` is a chat window that drives the server directly, so the
