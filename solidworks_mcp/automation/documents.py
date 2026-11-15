@@ -156,6 +156,34 @@ class DocumentOperations:
             logger.error(f"Create assembly error: {e}\n{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swFileLoadError)
 
+    NEUTRAL_IMPORT_EXTENSIONS = (".step", ".stp", ".iges", ".igs", ".x_t",
+                                 ".x_b", ".sat", ".stl")
+
+    def _import_neutral_file(self, filepath: str, ext: str) -> Dict:
+        """Import a STEP/IGES/Parasolid/ACIS/STL file as a new part."""
+        errors = win32com.client.VARIANT(
+            pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
+        import_data = None
+        try:
+            import_data = self._sw_app.GetImportFileData(filepath)
+        except Exception as exc:
+            logger.debug(f"GetImportFileData failed: {exc}")
+        if import_data is None:
+            # Formats without import options (e.g. STL) need an explicit
+            # null dispatch - plain None is a type mismatch.
+            import_data = win32com.client.VARIANT(pythoncom.VT_DISPATCH, None)
+        doc = self._sw_app.LoadFile4(filepath, "", import_data, errors)
+        if doc is None or errors.value != 0:
+            return self._result(False,
+                f"Failed to import {ext} file (error {errors.value})",
+                SwErrors.swFileLoadError, {"errors": int(errors.value)})
+        title = self._get_doc_title(doc)
+        return self._result(True, f"Imported: {title}", SwErrors.swSuccess,
+                            {"name": title, "path": filepath,
+                             "imported_format": ext.lstrip("."),
+                             "note": "Imported as a new unsaved part; "
+                                     "open options do not apply"})
+
     def open_document(self, filepath: str, read_only: bool = False,
                       silent: bool = False, view_only: bool = False,
                       lightweight: bool = False,
@@ -188,6 +216,11 @@ class DocumentOperations:
 
             # Determine document type from extension
             ext = os.path.splitext(filepath)[1].lower()
+
+            # Neutral CAD formats cannot go through OpenDoc6 (it fails with
+            # error 2097152); they are imported with LoadFile4.
+            if ext in self.NEUTRAL_IMPORT_EXTENSIONS:
+                return self._import_neutral_file(filepath, ext)
             type_map = {
                 ".sldprt": SwDocumentTypes.swDocPART,
                 ".sldasm": SwDocumentTypes.swDocASSEMBLY,
