@@ -1231,7 +1231,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 offset=arguments.get("offset", 10),
                 reverse=arguments.get("reverse", False),
                 feature_name=arguments.get("feature_name"),
-                unit=arguments.get("unit"))
+                unit=arguments.get("unit"),
+                mode=arguments.get("mode", "offset"),
+                second_source=arguments.get("second_source"),
+                second_source_ray=arguments.get("second_source_ray"))
 
         elif name == "reference_axis":
             result = sw_automation.reference_axis(

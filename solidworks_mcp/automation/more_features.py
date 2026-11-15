@@ -13,6 +13,7 @@ were confirmed live on SW2026.
 """
 
 import os
+import math
 import logging
 import traceback
 from typing import Dict, List, Optional
@@ -28,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 # swRefPlaneReferenceConstraints_e
 _REFPLANE_DISTANCE = 8
+_REFPLANE_FLIP = 256            # swRefPlaneReferenceConstraint_OptionFlip
+
 _REFPLANE_ANGLE = 16
 
 
@@ -321,17 +324,111 @@ class MoreFeatureOperations:
     # Reference geometry
     # ========================================================================
 
+    def _select_plane_or_face(self, doc, name: str = None, ray: Dict = None,
+                              unit: str = None, append: bool = False) -> bool:
+        """Select a plane/face by name (localized plane names resolved) or ray."""
+        if ray:
+            origin_m = tuple(self._units.to_meters(c, unit)
+                             for c in ray["origin"])
+            return bool(select_by_ray(
+                doc, origin_m, normalize(ray["direction"]),
+                sel_type=int(SwSelectTypeCode.swSelFACES), append=append,
+                mark=0))
+        if not name:
+            return False
+        resolved = self.resolve_plane_name(doc, name) or name
+        return bool(select_by_id2(doc, resolved, "PLANE", append=append,
+                                  mark=0)
+                    or select_by_id2(doc, name, "FACE", append=append,
+                                     mark=0))
+
+    def _mid_plane(self, doc, source, source_ray, second_source,
+                   second_source_ray, feature_name, unit) -> Dict:
+        """Plane halfway between two parallel planes/faces (measured + verified)."""
+        if not (source or source_ray) or not (second_source
+                                               or second_source_ray):
+            return self._result(False,
+                "mid_plane needs source (or source_ray) and second_source "
+                "(or second_source_ray)", SwErrors.swInvalidInput)
+
+        def select_both():
+            doc.ClearSelection2(True)
+            return (self._select_plane_or_face(doc, source, source_ray, unit)
+                    and self._select_plane_or_face(
+                        doc, second_source, second_source_ray, unit,
+                        append=True))
+
+        if not select_both():
+            doc.ClearSelection2(True)
+            return self._result(False,
+                "Could not select both plane/face entities",
+                SwErrors.swSelectionError)
+        measured = self.measure(unit="m")
+        distance = (measured.get("data") or {}).get("distance")
+        if not measured.get("success") or distance is None \
+                or distance <= 1e-9:
+            doc.ClearSelection2(True)
+            return self._result(False,
+                "Could not measure a positive distance between the two "
+                "entities (they must be distinct and parallel)",
+                SwErrors.swInvalidInput, {"measure": measured.get("data")})
+        half = distance / 2.0
+
+        attempts = []
+        for reverse in (False, True):
+            # ray coordinates are in the caller's unit, so keep that unit
+            created = self.reference_plane(
+                source=source, source_ray=source_ray,
+                offset=self._units.from_meters(half, unit),
+                reverse=reverse, unit=unit, mode="offset",
+                feature_name=feature_name)
+            if not created.get("success"):
+                return created
+            new_name = created["data"]["feature_name"]
+            # Verify: the new plane must be half the distance from the
+            # second entity.
+            doc.ClearSelection2(True)
+            ok = (select_by_id2(doc, new_name, "PLANE", mark=0)
+                  and self._select_plane_or_face(
+                      doc, second_source, second_source_ray, unit,
+                      append=True))
+            check = self.measure(unit="m") if ok else {}
+            got = (check.get("data") or {}).get("distance")
+            attempts.append({"reverse": reverse, "distance_to_second": got})
+            if got is not None and abs(got - half) <= max(1e-7, half * 1e-4):
+                doc.ClearSelection2(True)
+                created["data"]["mode"] = "mid_plane"
+                created["data"]["distance_between_m"] = distance
+                created["message"] = (f"Reference plane '{new_name}' "
+                                      f"(mid_plane, {half * 1000:g} mm from "
+                                      f"each)")
+                return created
+            # wrong side: remove it and try the other direction
+            self.delete_feature(new_name)
+        return self._result(False,
+            "Mid-plane could not be verified on either side; nothing kept",
+            SwErrors.swFeatureError, {"attempts": attempts})
+
     def reference_plane(self, source: str = None, source_ray: Dict = None,
                         offset: float = 10.0, reverse: bool = False,
-                        feature_name: str = None, unit: str = None) -> Dict:
+                        feature_name: str = None, unit: str = None,
+                        mode: str = "offset",
+                        second_source: str = None,
+                        second_source_ray: Dict = None) -> Dict:
         """
-        Create a reference plane offset from an existing plane or planar face.
+        Create a reference plane.
 
         Args:
-            source: Name of the source plane (e.g. "Front Plane")
+            source: Name of the source plane (e.g. "Front Plane"; localized
+                default plane names are resolved)
             source_ray: Ray to pick a planar face instead of a named plane
-            offset: Offset distance
-            reverse: Offset to the other side
+            offset: Offset distance (mode 'offset')
+            reverse: Offset/rotate to the other side
+            mode: 'offset' (default) or 'mid_plane' (halfway between two
+                parallel planes/faces: source and second_source /
+                second_source_ray). SolidWorks' own mid-plane constraint
+                is rejected by InsertRefPlane, so the half distance is
+                measured and an offset plane is created and verified.
         """
         try:
             doc, err = self.get_active_doc()
@@ -340,31 +437,32 @@ class MoreFeatureOperations:
             self.ensure_features_not_frozen(doc)
             doc.ClearSelection2(True)
 
-            picked = False
-            if source_ray:
-                origin_m = tuple(self._units.to_meters(c, unit)
-                                 for c in source_ray["origin"])
-                picked = select_by_ray(
-                    doc, origin_m, normalize(source_ray["direction"]),
-                    sel_type=int(SwSelectTypeCode.swSelFACES), mark=0)
-            elif source:
-                picked = select_by_id2(doc, source, "PLANE", mark=0) or \
-                    select_by_id2(doc, source, "FACE", mark=0)
-            if not picked:
+            mode = (mode or "offset").lower()
+            if mode not in ("offset", "mid_plane"):
+                return self._result(False,
+                    "mode must be 'offset' or 'mid_plane'",
+                    SwErrors.swInvalidInput, {"mode": mode})
+            if mode == "mid_plane":
+                return self._mid_plane(doc, source, source_ray, second_source,
+                                       second_source_ray, feature_name, unit)
+            if not self._select_plane_or_face(doc, source, source_ray, unit):
                 return self._result(False,
                     "Could not select the source plane/face",
                     SwErrors.swSelectionError)
 
             offset_m = self._units.to_meters(offset, unit)
-            if reverse:
-                offset_m = -offset_m
-
+            # A negative distance is silently clamped to 0 by InsertRefPlane
+            # (the plane lands ON the source); flip with the OptionFlip bit
+            # and a positive distance instead.
+            flip = bool(reverse) != (offset_m < 0)
+            offset_m = abs(offset_m)
+            args = (_REFPLANE_DISTANCE | (_REFPLANE_FLIP if flip else 0),
+                    offset_m, 0, 0.0, 0, 0.0)
             fm = self._typed_fm(doc)
             feat = None
             api_error = None
             try:
-                feat = fm.InsertRefPlane(_REFPLANE_DISTANCE, offset_m,
-                                         0, 0.0, 0, 0.0)
+                feat = fm.InsertRefPlane(*args)
             except Exception as e:
                 api_error = str(e)
                 logger.debug(f"InsertRefPlane failed: {e}")
@@ -383,11 +481,15 @@ class MoreFeatureOperations:
                 name, rename_warning = self._rename_feature_safe(
                     doc, feat, feature_name)
             return self._result(True,
-                f"Reference plane '{name}' at offset {offset}{unit or self._units.default_unit.value}"
+                (f"Reference plane '{name}' at offset {offset}"
+                 f"{unit or self._units.default_unit.value}"
+                 if mode == "offset" else
+                 f"Reference plane '{name}' ({mode})")
                 + (f" WARNING: {rename_warning}" if rename_warning else ""),
                 SwErrors.swSuccess,
                 {"feature_name": name, "requested_name": feature_name,
-                 "rename_warning": rename_warning, "offset": offset})
+                 "rename_warning": rename_warning, "offset": offset,
+                 "mode": mode})
         except Exception as e:
             logger.error(f"Reference plane error: {e}\n{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swFeatureError)

@@ -249,7 +249,14 @@ TOOLS = [
                 "offset": {"type": "number", "default": 10},
                 "reverse": {"type": "boolean", "default": False},
                 "feature_name": {"type": "string"},
-                "unit": {"type": "string"}
+                "unit": {"type": "string"},
+                "mode": {"type": "string", "enum": ["offset", "mid_plane"],
+                         "default": "offset",
+                         "description": "mid_plane: halfway between source and second_source(_ray) (parallel planes/faces)"},
+                "second_source": {"type": "string",
+                                  "description": "mode=mid_plane: second plane/face name"},
+                "second_source_ray": {"type": "object",
+                                      "description": "mode=mid_plane: ray picking the second planar face"}
             },
             "required": []
         }
