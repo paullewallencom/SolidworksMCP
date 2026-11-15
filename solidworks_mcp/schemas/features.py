@@ -84,6 +84,11 @@ TOOLS = [
                                "description": "Try flag combinations (direction_flip/offset_reverse/flip_start) and pick the one that yields a live feature"},
                 "expected_bbox": {"type": "object",
                                   "description": "Guard zone {'min':[x,y,z],'max':[x,y,z],'tolerance':0.5} in user units: if the created feature's bbox falls outside, it is rolled back with an error. Combine with auto_flags to search for the combo landing in the right zone"},
+                "draft_angle_deg": {"type": "number", "default": 0,
+                                    "minimum": 0, "exclusiveMaximum": 90,
+                                    "description": "Draft (taper) angle of the extrusion side walls in degrees; 0 = none"},
+                "draft_outward": {"type": "boolean", "default": False,
+                                  "description": "Draft outward instead of inward"},
                 "expected_merge_bodies": {"type": "array", "items": {"type": "string"},
                                           "description": "Bodies ALLOWED to be swallowed by the merge; if any other body merges, the feature is rolled back with an error"},
                 "unit": {"type": "string"}
@@ -129,6 +134,11 @@ TOOLS = [
                                "description": "Try flag combinations and pick the one that yields a live feature"},
                 "expected_bbox": {"type": "object",
                                   "description": "Guard zone {'min':[x,y,z],'max':[x,y,z],'tolerance':0.5} in user units: feature outside the zone is rolled back with an error. Combine with auto_flags to find the combo landing in the right zone"},
+                "draft_angle_deg": {"type": "number", "default": 0,
+                                    "minimum": 0, "exclusiveMaximum": 90,
+                                    "description": "Draft (taper) angle of the extrusion side walls in degrees; 0 = none"},
+                "draft_outward": {"type": "boolean", "default": False,
+                                  "description": "Draft outward instead of inward"},
                 "expected_merge_bodies": {"type": "array", "items": {"type": "string"},
                                           "description": "Bodies ALLOWED to be merged/swallowed; any other merged body rolls the feature back with an error"},
                 "unit": {"type": "string"}

@@ -26,6 +26,7 @@ Hard-won SW2026 facts encoded here:
 """
 
 import logging
+import math
 import traceback
 from typing import Dict, List, Optional
 
@@ -574,6 +575,15 @@ class AdvancedFeatureOperations:
                 f"Valid: {sorted(START_CONDITION_MAP)}",
                 SwErrors.swInvalidInput)
 
+        draft_deg = float(params.get("draft_angle_deg") or 0.0)
+        if not 0.0 <= draft_deg < 90.0:
+            return self._result(False,
+                "draft_angle_deg must be in [0, 90)", SwErrors.swInvalidInput,
+                {"draft_angle_deg": draft_deg})
+        draft_on = draft_deg > 0.0
+        draft_out = bool(params.get("draft_outward", False))
+        draft_rad = math.radians(draft_deg)
+
         double_ended = end_condition == "through_all_both"
         if double_ended:
             t1 = END_CONDITION_MAP["through_all"]
@@ -660,9 +670,9 @@ class AdvancedFeatureOperations:
                     direction_flip,      # Dir
                     t1, t2,              # T1, T2 end conditions
                     depth_m, 0.0,        # D1, D2
-                    False, False,        # Dchk1, Dchk2 (draft)
-                    False, False,        # Ddir1, Ddir2
-                    0.0, 0.0,            # Dang1, Dang2
+                    draft_on, False,     # Dchk1, Dchk2 (draft)
+                    draft_out, False,    # Ddir1, Ddir2
+                    draft_rad, 0.0,      # Dang1, Dang2
                     offset_reverse, False,      # OffsetReverse1, 2
                     translate_surface, False,   # TranslateSurface1, 2
                     bool(params.get("normal_cut", False)),  # NormalCut
@@ -680,9 +690,9 @@ class AdvancedFeatureOperations:
                     direction_flip,      # Dir
                     t1, t2,              # T1, T2
                     depth_m, 0.0,        # D1, D2
-                    False, False,        # Dchk1, Dchk2
-                    False, False,        # Ddir1, Ddir2
-                    0.0, 0.0,            # Dang1, Dang2
+                    draft_on, False,     # Dchk1, Dchk2
+                    draft_out, False,    # Ddir1, Ddir2
+                    draft_rad, 0.0,      # Dang1, Dang2
                     offset_reverse, False,      # OffsetReverse1, 2
                     translate_surface, False,   # TranslateSurface1, 2
                     bool(params["merge"]),      # Merge
@@ -1043,7 +1053,9 @@ class AdvancedFeatureOperations:
                          auto_flags: bool = False,
                          expected_bbox: Dict = None,
                          expected_merge_bodies: List[str] = None,
-                         unit: str = None) -> Dict:
+                         unit: str = None,
+                         draft_angle_deg: float = 0.0,
+                         draft_outward: bool = False) -> Dict:
         """
         Full-featured Boss-Extrude via typed IFeatureManager.FeatureExtrusion3.
         See advanced_cut for the cut variant. depth is used as the offset
@@ -1076,6 +1088,8 @@ class AdvancedFeatureOperations:
                 "auto_flags": auto_flags,
                 "expected_bbox": expected_bbox,
                 "expected_merge_bodies": expected_merge_bodies,
+                "draft_angle_deg": draft_angle_deg,
+                "draft_outward": draft_outward,
             }
             return self._create_extrusion_feature(False, sketch_name,
                                                   params, unit)
@@ -1103,7 +1117,9 @@ class AdvancedFeatureOperations:
                      auto_flags: bool = False,
                      expected_bbox: Dict = None,
                      expected_merge_bodies: List[str] = None,
-                     unit: str = None) -> Dict:
+                     unit: str = None,
+                     draft_angle_deg: float = 0.0,
+                     draft_outward: bool = False) -> Dict:
         """
         Full-featured Cut-Extrude via typed IFeatureManager.FeatureCut4.
         scope_bodies limits the cut to the named bodies (Mark=8 selection) -
@@ -1141,6 +1157,8 @@ class AdvancedFeatureOperations:
                 "auto_flags": auto_flags,
                 "expected_bbox": expected_bbox,
                 "expected_merge_bodies": expected_merge_bodies,
+                "draft_angle_deg": draft_angle_deg,
+                "draft_outward": draft_outward,
             }
             return self._create_extrusion_feature(True, sketch_name,
                                                   params, unit)
