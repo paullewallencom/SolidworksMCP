@@ -82,6 +82,16 @@ class SketchOperations:
                     f"exact name of a reference plane in this document",
                     SwErrors.swInvalidInput, {"plane": plane})
 
+            # InsertSketch toggles: with a sketch already open it would just
+            # close that sketch instead of starting a new one.
+            sketch_manager = doc.SketchManager
+            if sketch_manager.ActiveSketch is not None:
+                doc.InsertSketch2(True)
+                if sketch_manager.ActiveSketch is not None:
+                    return self._result(False,
+                        "A sketch is already active and could not be closed "
+                        "first", SwErrors.swSketchError)
+
             # Create empty variant for callout parameter
             empty_callout = win32com.client.VARIANT(pythoncom.VT_DISPATCH, None)
 
@@ -96,6 +106,10 @@ class SketchOperations:
 
             # Insert sketch
             doc.InsertSketch2(True)
+            if sketch_manager.ActiveSketch is None:
+                return self._result(False,
+                    f"Sketch on {plane_name} was not started",
+                    SwErrors.swSketchError, {"plane": plane_name})
 
             # Apply and read back a verified face-on working view.
             orientation = self._auto_normal_to(doc)
