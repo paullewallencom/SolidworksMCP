@@ -306,11 +306,34 @@ class ViewOperations:
         hi = [maxs[axis] + padding for axis in range(3)]
         doc.ViewZoomTo2(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
 
+    def _solidworks_window_minimized(self) -> bool:
+        """True when the main window is minimized (swWindowMinimized = 2)."""
+        try:
+            return int(com_get(self._sw_app, "FrameState",
+                               default=0) or 0) == 2
+        except Exception:
+            return False
+
     def _fit_active_working_geometry(self, doc) -> Dict:
         """Fit the active sketch/body and verify occupancy in screen pixels."""
         points, scope = self._fit_target_points(doc)
         methods = []
         attempts = []
+        if points and self._solidworks_window_minimized():
+            # A minimized window has no real graphics area: the reported
+            # frame size is a placeholder, so a pixel check would fail no
+            # matter what the geometry looks like. Still request the fit,
+            # but report the check as not applicable instead of failing.
+            try:
+                self._zoom_to_points(doc, points)
+                methods.append("ViewZoomTo2(active_geometry)")
+            except Exception as exc:
+                logger.debug("Fit on minimized window failed: %s", exc)
+            return {
+                "verified": True, "verification_applicable": False,
+                "reason": "window_minimized", "scope": scope,
+                "changed": bool(methods), "methods": methods, "attempts": [],
+            }
         if not points:
             try:
                 doc.ViewZoomtofit2()

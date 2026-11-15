@@ -43,6 +43,7 @@ ERROR_DEFAULTS = {
     "INVALID_PLAN": ("validate_plan", True),
     "INVARIANT_FAILED": ("validate_invariants", True),
     "CAPABILITY_UNAVAILABLE": ("capability", False),
+    "SKETCH_ERROR": ("sketch", True),
     "INVALID_INPUT": ("validate_input", True),
     "SELECTION_FAILED": ("selection", True),
     "NOT_FOUND": ("lookup", True),
@@ -63,6 +64,7 @@ LEGACY_NAME_CODES = {
     "swFileNotFoundError": "NOT_FOUND",
     "swNoActiveDocument": "NO_ACTIVE_DOCUMENT",
     "swFileSaveError": "DOCUMENT_UNSAVED",
+    "swSketchError": "SKETCH_ERROR",
 }
 
 

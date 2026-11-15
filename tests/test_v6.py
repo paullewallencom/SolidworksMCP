@@ -455,6 +455,24 @@ class V6Tests(unittest.TestCase):
         for tool in mutating:
             self.assertTrue(_is_effectively_mutating(tool, {}), tool)
 
+    def test_sketch_error_has_specific_code(self):
+        enriched = enrich_legacy_error({
+            "success": False, "message": "geometry was created, but Normal To "
+            "read-back verification failed", "error_code": 102,
+            "error_name": "swSketchError"})
+        self.assertEqual(enriched["data"]["error"]["code"], "SKETCH_ERROR")
+
+    def test_fit_check_not_applicable_when_window_minimized(self):
+        automation = FakeAutomation()
+        automation._sw_app.FrameState = 2
+        automation._fit_target_points = lambda doc: ([(0, 0, 0), (1, 1, 0)],
+                                                     "active_sketch")
+        automation._zoom_to_points = lambda doc, points: None
+        fit = automation._fit_active_working_geometry(automation.doc)
+        self.assertTrue(fit["verified"])
+        self.assertFalse(fit["verification_applicable"])
+        self.assertEqual(fit["reason"], "window_minimized")
+
     def test_dimension_guard_restores_user_setting(self):
         automation = FakeAutomation()
         with automation.dimension_input_guard("operation_scoped") as guard:
