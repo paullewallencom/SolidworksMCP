@@ -167,11 +167,20 @@ class MoreFeatureOperations:
                      merge: bool = True, thin: bool = False,
                      thin_thickness: float = 1.0,
                      feature_name: str = None, auto_verify: bool = True,
-                     unit: str = None) -> Dict:
+                     unit: str = None, both_directions: bool = False,
+                     angle2: float = None, mid_plane: bool = False,
+                     thin_type: str = "one_direction",
+                     thin_thickness2: float = None,
+                     _is_cut: bool = False) -> Dict:
         """
         Revolve a profile sketch (FeatureRevolve2). The sketch must contain a
         centerline (sketch_contour type 'centerline') OR provide axis_name
         (a named axis / sketch segment) which is selected with the profile.
+
+        both_directions + angle2: revolve angle in the second direction too.
+        mid_plane: revolve symmetrically, angle split across both sides.
+        thin_type: one_direction (default), opposite, mid_plane or
+            two_direction (then thin_thickness2 is the second wall).
 
         Args:
             sketch_name: Profile sketch (last sketch if omitted)
@@ -188,6 +197,34 @@ class MoreFeatureOperations:
             if err:
                 return err
             self.ensure_features_not_frozen(doc)
+
+            thin_types = {"one_direction": 0, "opposite": 1, "mid_plane": 2,
+                          "two_direction": 3}   # swThinWallType_e
+            if thin_type not in thin_types:
+                return self._result(False,
+                    f"thin_type must be one of {sorted(thin_types)}",
+                    SwErrors.swInvalidInput, {"thin_type": thin_type})
+            if thin_type == "two_direction" and not thin_thickness2:
+                return self._result(False,
+                    "thin_type 'two_direction' needs thin_thickness2",
+                    SwErrors.swInvalidInput)
+            if both_directions and mid_plane:
+                return self._result(False,
+                    "both_directions and mid_plane are mutually exclusive",
+                    SwErrors.swInvalidInput)
+            if angle2 is not None and not both_directions:
+                return self._result(False,
+                    "angle2 needs both_directions=true",
+                    SwErrors.swInvalidInput)
+            if both_directions and not angle2:
+                return self._result(False,
+                    "both_directions needs a positive angle2",
+                    SwErrors.swInvalidInput)
+            if both_directions and float(angle) + float(angle2) > 360.0:
+                return self._result(False,
+                    "angle + angle2 must not exceed 360",
+                    SwErrors.swInvalidInput,
+                    {"angle": angle, "angle2": angle2})
 
             try:
                 if doc.SketchManager.ActiveSketch is not None:
@@ -216,7 +253,12 @@ class MoreFeatureOperations:
                     logger.debug(f"axis '{axis_name}' select failed")
 
             angle_rad = math.radians(angle)
+            angle2_rad = math.radians(angle2) if both_directions else 0.0
             thin_m = self._units.to_meters(thin_thickness, unit)
+            thin2_m = (self._units.to_meters(thin_thickness2, unit)
+                       if thin_thickness2 else 0.0)
+            dir1_type = 6 if mid_plane else 0   # swEndCondMidPlane / Blind
+            dir2_type = 0
             bodies_before = len(self._get_solid_bodies(doc))
             total_before = self._total_faces(doc)
             fm = self._typed_fm(doc)
@@ -225,18 +267,18 @@ class MoreFeatureOperations:
             api_error = None
             try:
                 feat = fm.FeatureRevolve2(
-                    True,               # SingleDir
+                    not both_directions,  # SingleDir
                     True,               # IsSolid
                     thin,               # IsThin
-                    False,              # IsCut
+                    bool(_is_cut),      # IsCut
                     reverse,            # ReverseDir
                     False,              # BothDirectionUpToSameEntity
-                    0, 0,               # Dir1Type, Dir2Type (0=blind angle)
-                    angle_rad, 0.0,     # Dir1Angle, Dir2Angle
+                    dir1_type, dir2_type,  # Dir1Type, Dir2Type
+                    angle_rad, angle2_rad,  # Dir1Angle, Dir2Angle
                     False, False,       # OffsetReverse1/2
                     0.0, 0.0,           # OffsetDistance1/2
-                    0,                  # ThinType
-                    thin_m, 0.0,        # ThinThickness1/2
+                    thin_types[thin_type],  # ThinType
+                    thin_m, thin2_m,    # ThinThickness1/2
                     merge,              # Merge
                     True, True)         # UseFeatScope, UseAutoSelect
             except Exception as e:
@@ -244,14 +286,38 @@ class MoreFeatureOperations:
                 logger.debug(f"FeatureRevolve2 failed: {e}")
 
             return self._verify_and_finish(
-                doc, feat, "Revolve", bodies_before,
+                doc, feat, "Revolve cut" if _is_cut else "Revolve",
+                bodies_before,
                 extra={"sketch_name": sketch_name, "angle": angle,
+                       "angle2": angle2, "mid_plane": mid_plane,
+                       "thin_type": thin_type if thin else None,
                        "api_error": api_error},
                 feature_name=feature_name, auto_verify=auto_verify,
                 total_faces_before=total_before)
         except Exception as e:
             logger.error(f"Revolve error: {e}\n{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swFeatureError)
+
+    def revolve_cut(self, sketch_name: str = None, angle: float = 360.0,
+                    axis_name: str = None, reverse: bool = False,
+                    thin: bool = False, thin_thickness: float = 1.0,
+                    feature_name: str = None, auto_verify: bool = True,
+                    unit: str = None, both_directions: bool = False,
+                    angle2: float = None, mid_plane: bool = False,
+                    thin_type: str = "one_direction",
+                    thin_thickness2: float = None) -> Dict:
+        """
+        Revolved cut: remove material by revolving the profile sketch about
+        its centerline/axis. Same parameters as revolve_boss (no merge).
+        """
+        return self.revolve_boss(
+            sketch_name=sketch_name, angle=angle, axis_name=axis_name,
+            reverse=reverse, merge=True, thin=thin,
+            thin_thickness=thin_thickness, feature_name=feature_name,
+            auto_verify=auto_verify, unit=unit,
+            both_directions=both_directions, angle2=angle2,
+            mid_plane=mid_plane, thin_type=thin_type,
+            thin_thickness2=thin_thickness2, _is_cut=True)
 
     # ========================================================================
     # Shell

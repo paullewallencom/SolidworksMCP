@@ -545,7 +545,7 @@ MUTATING_TOOLS = {
     "close_document", "create_sketch", "create_sketch_on_face", "draw_line",
     "draw_circle", "draw_rectangle", "draw_arc", "draw_polygon", "sketch_contour",
     "extrude_sketch", "cut_extrude", "advanced_extrude", "advanced_cut",
-    "fillet_edges", "chamfer_edges", "revolve_boss", "shell", "reference_plane",
+    "fillet_edges", "chamfer_edges", "revolve_boss", "revolve_cut", "shell", "reference_plane",
     "reference_axis", "linear_pattern", "circular_pattern", "mirror_feature",
     "delete_feature", "rename_feature", "show_body", "hide_body", "rename_body",
     "set_body_transparency", "set_body_color", "set_units", "execute_python",
@@ -595,6 +595,8 @@ FIRST_GEOMETRY_TOOLS = {
 _POSITIVE = {"exclusiveMinimum": 0}
 SCHEMA_CONSTRAINTS = {
     "extrude_sketch": {"depth": _POSITIVE},
+    "revolve_cut": {"angle": {"exclusiveMinimum": 0, "maximum": 360},
+                    "thin_thickness": _POSITIVE},
     "cut_extrude": {"depth": _POSITIVE},
     "fillet_edges": {"radius": _POSITIVE},
     "chamfer_edges": {"distance": _POSITIVE,

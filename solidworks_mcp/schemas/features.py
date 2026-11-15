@@ -228,6 +228,51 @@ TOOLS = [
                 "merge": {"type": "boolean", "default": True},
                 "thin": {"type": "boolean", "default": False},
                 "thin_thickness": {"type": "number", "default": 1},
+                "both_directions": {"type": "boolean", "default": False,
+                                    "description": "Also revolve in the second direction (needs angle2)"},
+                "angle2": {"type": "number", "exclusiveMinimum": 0, "maximum": 360,
+                           "description": "Second-direction angle (both_directions); angle + angle2 <= 360"},
+                "mid_plane": {"type": "boolean", "default": False,
+                              "description": "Revolve symmetrically about the sketch plane (angle split both ways)"},
+                "thin_type": {"type": "string",
+                              "enum": ["one_direction", "opposite", "mid_plane", "two_direction"],
+                              "default": "one_direction"},
+                "thin_thickness2": {"type": "number", "exclusiveMinimum": 0,
+                                    "description": "Second wall thickness (thin_type=two_direction)"},
+                "feature_name": {"type": "string"},
+                "auto_verify": {"type": "boolean", "default": True},
+                "unit": {"type": "string"}
+            },
+            "required": []
+        }
+    ),
+    Tool(
+        name="revolve_cut",
+        description="Revolved cut: remove material by revolving the profile "
+                    "sketch about its centerline (or axis_name). Same "
+                    "parameters as revolve_boss (angle, both_directions + "
+                    "angle2, mid_plane, thin walls) except merge. "
+                    "Auto-verifies and deletes dead features.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "sketch_name": {"type": "string"},
+                "angle": {"type": "number", "default": 360},
+                "axis_name": {"type": "string", "description": "Axis entity name (else sketch centerline)"},
+                "reverse": {"type": "boolean", "default": False},
+                "thin": {"type": "boolean", "default": False},
+                "thin_thickness": {"type": "number", "default": 1},
+                "both_directions": {"type": "boolean", "default": False,
+                                    "description": "Also revolve in the second direction (needs angle2)"},
+                "angle2": {"type": "number", "exclusiveMinimum": 0, "maximum": 360,
+                           "description": "Second-direction angle (both_directions); angle + angle2 <= 360"},
+                "mid_plane": {"type": "boolean", "default": False,
+                              "description": "Revolve symmetrically about the sketch plane (angle split both ways)"},
+                "thin_type": {"type": "string",
+                              "enum": ["one_direction", "opposite", "mid_plane", "two_direction"],
+                              "default": "one_direction"},
+                "thin_thickness2": {"type": "number", "exclusiveMinimum": 0,
+                                    "description": "Second wall thickness (thin_type=two_direction)"},
                 "feature_name": {"type": "string"},
                 "auto_verify": {"type": "boolean", "default": True},
                 "unit": {"type": "string"}

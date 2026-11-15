@@ -1222,7 +1222,29 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 thin_thickness=arguments.get("thin_thickness", 1),
                 feature_name=arguments.get("feature_name"),
                 auto_verify=arguments.get("auto_verify", True),
-                unit=arguments.get("unit"))
+                unit=arguments.get("unit"),
+                both_directions=arguments.get("both_directions", False),
+                angle2=arguments.get("angle2"),
+                mid_plane=arguments.get("mid_plane", False),
+                thin_type=arguments.get("thin_type", "one_direction"),
+                thin_thickness2=arguments.get("thin_thickness2"))
+
+        elif name == "revolve_cut":
+            result = sw_automation.revolve_cut(
+                sketch_name=arguments.get("sketch_name"),
+                angle=arguments.get("angle", 360),
+                axis_name=arguments.get("axis_name"),
+                reverse=arguments.get("reverse", False),
+                thin=arguments.get("thin", False),
+                thin_thickness=arguments.get("thin_thickness", 1),
+                feature_name=arguments.get("feature_name"),
+                auto_verify=arguments.get("auto_verify", True),
+                unit=arguments.get("unit"),
+                both_directions=arguments.get("both_directions", False),
+                angle2=arguments.get("angle2"),
+                mid_plane=arguments.get("mid_plane", False),
+                thin_type=arguments.get("thin_type", "one_direction"),
+                thin_thickness2=arguments.get("thin_thickness2"))
 
         elif name == "shell":
             result = sw_automation.shell(

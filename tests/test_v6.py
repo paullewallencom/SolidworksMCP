@@ -473,6 +473,31 @@ class V6Tests(unittest.TestCase):
         self.assertFalse(fit["verification_applicable"])
         self.assertEqual(fit["reason"], "window_minimized")
 
+    def test_new_parameters_are_in_schemas_and_dispatch_signatures(self):
+        import inspect
+        tools = {t.name: t for t in asyncio.run(list_tools())}
+        self.assertIn("revolve_cut", tools)
+        self.assertTrue(_is_effectively_mutating("revolve_cut", {}))
+        expected = {
+            "advanced_extrude": ("draft_angle_deg", "depth2", "draft_angle2_deg"),
+            "revolve_boss": ("both_directions", "angle2", "mid_plane", "thin_type"),
+            "chamfer_edges": ("chamfer_type", "distance2", "flip_direction"),
+            "linear_pattern": ("skip_instances", "geometry_pattern"),
+            "circular_pattern": ("symmetric", "geometry_pattern"),
+            "mirror_feature": ("geometry_pattern", "knit_surfaces"),
+            "reference_plane": ("mode", "second_source_ray"),
+            "export_file": ("step_ap", "configuration", "stl"),
+            "save_document": ("copy", "save_referenced"),
+            "get_mass_properties": ("include_moments", "include_hidden"),
+        }
+        for tool, params in expected.items():
+            props = tools[tool].inputSchema["properties"]
+            method = getattr(SolidWorksAutomation, tool if tool != "advanced_extrude" else "advanced_extrude")
+            signature = inspect.signature(method).parameters
+            for param in params:
+                self.assertIn(param, props, (tool, param))
+                self.assertIn(param, signature, (tool, param))
+
     def test_dimension_guard_restores_user_setting(self):
         automation = FakeAutomation()
         with automation.dimension_input_guard("operation_scoped") as guard:
