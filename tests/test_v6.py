@@ -435,6 +435,22 @@ class V6Tests(unittest.TestCase):
         self.assertNotIn("save_path", props)
         self.assertIn("save_path", tools["advanced_extrude"].inputSchema["properties"])
 
+    def test_workflow_tools_registered_with_correct_mutation_class(self):
+        names = {tool.name for tool in asyncio.run(list_tools())}
+        read_only = ("clear_selection", "get_selection", "select_by_name",
+                     "measure", "list_rebuild_errors", "activate_document",
+                     "get_document_units")
+        mutating = ("undo", "suppress_feature", "unsuppress_feature",
+                    "set_rollback", "add_configuration",
+                    "delete_configuration")
+        for tool in read_only + mutating:
+            self.assertIn(tool, names)
+            self.assertTrue(callable(getattr(SolidWorksAutomation, tool)), tool)
+        for tool in read_only:
+            self.assertFalse(_is_effectively_mutating(tool, {}), tool)
+        for tool in mutating:
+            self.assertTrue(_is_effectively_mutating(tool, {}), tool)
+
     def test_dimension_guard_restores_user_setting(self):
         automation = FakeAutomation()
         with automation.dimension_input_guard("operation_scoped") as guard:

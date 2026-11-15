@@ -455,6 +455,89 @@ NEW_TOOLS = [
 ]
 
 
+def _flat(properties=None, required=None):
+    return {"type": "object", "properties": properties or {},
+            "required": required or []}
+
+
+# Workflow / control tools (automation/workflow.py)
+NEW_TOOLS += [
+    Tool(name="clear_selection",
+         description="Clear the current selection in the active document.",
+         inputSchema=_flat()),
+    Tool(name="get_selection",
+         description="Describe the current selection (count, type codes, "
+                     "names). Read-only.",
+         inputSchema=_flat()),
+    Tool(name="select_by_name",
+         description="Select an entity by name (SelectByID2). entity_type is "
+                     "a SolidWorks type string: BODYFEATURE, PLANE, AXIS, "
+                     "COMPONENT, SKETCH, FACE, EDGE, VERTEX, SOLIDBODY. "
+                     "Fails when nothing was selected.",
+         inputSchema=_flat({
+             "name": {"type": "string"},
+             "entity_type": {"type": "string", "default": "BODYFEATURE"},
+             "append": {"type": "boolean", "default": False}}, ["name"])),
+    Tool(name="measure",
+         description="Measure entities with IMeasure: distance, angle, "
+                     "length, area, radius, ... Pass entities "
+                     "[{name, type}] to select them first, or omit to "
+                     "measure the current selection. Read-only (changes "
+                     "only the selection). Lengths in user units.",
+         inputSchema=_flat({
+             "entities": {"type": "array", "items": {
+                 "type": "object", "properties": {
+                     "name": {"type": "string"},
+                     "type": {"type": "string", "default": "FACE"}},
+                 "required": ["name"]}},
+             "unit": {"type": "string"}})),
+    Tool(name="list_rebuild_errors",
+         description="List features with rebuild errors or warnings "
+                     "(What's Wrong). Read-only.",
+         inputSchema=_flat()),
+    Tool(name="undo",
+         description="Undo the last N operations (EditUndo2). Reports the "
+                     "feature count before/after so you can see it worked.",
+         inputSchema=_flat({"steps": {"type": "integer", "default": 1,
+                                      "minimum": 1, "maximum": 50}})),
+    Tool(name="suppress_feature",
+         description="Suppress a feature in the active configuration "
+                     "(verified by read-back).",
+         inputSchema=_flat({"feature_name": {"type": "string"}},
+                           ["feature_name"])),
+    Tool(name="unsuppress_feature",
+         description="Unsuppress a feature in the active configuration "
+                     "(verified by read-back).",
+         inputSchema=_flat({"feature_name": {"type": "string"}},
+                           ["feature_name"])),
+    Tool(name="set_rollback",
+         description="Move the rollback bar: position 'end', or 'before'/"
+                     "'after' a named feature.",
+         inputSchema=_flat({
+             "position": {"type": "string", "enum": ["end", "before", "after"],
+                          "default": "end"},
+             "feature_name": {"type": "string"}})),
+    Tool(name="add_configuration",
+         description="Add a configuration (not activated). Verified by "
+                     "reading the configuration list back.",
+         inputSchema=_flat({"name": {"type": "string"},
+                            "description": {"type": "string"},
+                            "alternate_name": {"type": "string"}},
+                           ["name"])),
+    Tool(name="delete_configuration",
+         description="Delete a configuration. Refuses the active or only "
+                     "configuration. Verified by read-back.",
+         inputSchema=_flat({"name": {"type": "string"}}, ["name"])),
+    Tool(name="activate_document",
+         description="Bring an already open document to the front by title "
+                     "or full path. Verified by reading ActiveDoc back.",
+         inputSchema=_flat({"title": {"type": "string"}}, ["title"])),
+    Tool(name="get_document_units",
+         description="Read the active document's linear and angular display "
+                     "units. Read-only.",
+         inputSchema=_flat()),
+]
+
 NEW_TOOL_NAMES = {tool.name for tool in NEW_TOOLS}
 
 MUTATING_TOOLS = {
@@ -491,7 +574,10 @@ MUTATING_TOOLS = {
                        "get_capabilities", "export_sketch_geometry",
                        "render_sketch_svg", "compare_sketches",
                        "compare_sketch_to_reference", "compare_sketch_to_image",
-                       "compare_body_silhouette_to_image"})
+                       "compare_body_silhouette_to_image",
+                       "clear_selection", "get_selection", "select_by_name",
+                       "measure", "list_rebuild_errors", "activate_document",
+                       "get_document_units"})
 
 FIRST_GEOMETRY_TOOLS = {
     "create_sketch", "create_sketch_on_face", "sketch_contour",
