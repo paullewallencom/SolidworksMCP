@@ -235,7 +235,8 @@ class DocumentOperations:
             return self._result(False, f"Error: {e}", SwErrors.swFileLoadError)
 
     def save_document(self, filepath: str = None,
-                      overwrite: bool = True) -> Dict:
+                      overwrite: bool = True, copy: bool = False,
+                      save_referenced: bool = False) -> Dict:
         """
         Save the active document
         FIXED v4.1: Use doc.SaveAs() as primary method (avoids COM type mismatch
@@ -245,6 +246,10 @@ class DocumentOperations:
             filepath: Path to save (None = save in place)
             overwrite: Allow replacing an existing different file (the MCP
                 tool layer defaults this to False; internal callers True)
+            copy: Save a copy under filepath; the active document keeps its
+                own path and stays open (needs filepath)
+            save_referenced: Also save referenced documents (assemblies and
+                drawings; needs filepath)
 
         Returns:
             Result dictionary
@@ -253,6 +258,11 @@ class DocumentOperations:
             doc, err = self.get_active_doc()
             if err:
                 return err
+
+            if (copy or save_referenced) and not filepath:
+                return self._result(False,
+                    "copy / save_referenced need a filepath",
+                    SwErrors.swInvalidInput)
 
             if filepath:
                 # Ensure absolute path
@@ -291,15 +301,21 @@ class DocumentOperations:
 
                 saved = False
                 method_used = ""
+                # swSaveAsOptions_e: Silent=1, Copy=2, SaveReferenced=4
+                extra_options = (2 if copy else 0) | (4 if save_referenced else 0)
+                ext_options = (1 | extra_options) if extra_options else 0
+                path_before = self._get_doc_path(doc)
 
-                # Method 1: doc.SaveAs (simplest, most reliable for SW 2025)
-                try:
-                    result = doc.SaveAs(filepath)
-                    if result:
-                        saved = True
-                        method_used = "SaveAs"
-                except Exception as e:
-                    logger.debug(f"doc.SaveAs failed: {e}")
+                # Method 1: doc.SaveAs (simplest, most reliable for SW 2025);
+                # it cannot express copy / save-referenced.
+                if not extra_options:
+                    try:
+                        result = doc.SaveAs(filepath)
+                        if result:
+                            saved = True
+                            method_used = "SaveAs"
+                    except Exception as e:
+                        logger.debug(f"doc.SaveAs failed: {e}")
 
                 # Method 2: Extension.SaveAs with proper VARIANT null dispatch
                 if not saved:
@@ -309,7 +325,8 @@ class DocumentOperations:
                         warnings = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
 
                         result = doc.Extension.SaveAs(
-                            filepath, 0, 0, empty_export, errors, warnings
+                            filepath, 0, ext_options, empty_export, errors,
+                            warnings
                         )
                         if result and errors.value == 0:
                             saved = True
@@ -324,7 +341,8 @@ class DocumentOperations:
                         warnings = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
 
                         result = doc.Extension.SaveAs2(
-                            filepath, 0, 0, None, "", False, errors, warnings
+                            filepath, 0, ext_options, None, "", False, errors,
+                            warnings
                         )
                         if result:
                             saved = True
@@ -347,9 +365,19 @@ class DocumentOperations:
                         f"Save reported success but file was not updated: "
                         f"{filepath}", SwErrors.swFileSaveError)
 
+                if copy and self._get_doc_path(doc) != path_before:
+                    return self._result(False,
+                        "Copy was written but the active document was "
+                        "re-pointed to the new file",
+                        SwErrors.swFileSaveError,
+                        {"path": filepath,
+                         "active_path": self._get_doc_path(doc)})
+
                 return self._result(True, f"Saved: {filepath} [{method_used}]",
                                   SwErrors.swSuccess,
-                                  {"path": filepath, "method": method_used})
+                                  {"path": filepath, "method": method_used,
+                                   "copy": bool(copy),
+                                   "save_referenced": bool(save_referenced)})
             else:
                 if not self._get_doc_path(doc):
                     return self._result(False,

@@ -189,7 +189,12 @@ TOOLS = [
                     "body_volume, which is per-body and Part-only).",
         inputSchema={
             "type": "object",
-            "properties": {"unit": {"type": "string"}},
+            "properties": {
+                "unit": {"type": "string"},
+                "include_moments": {"type": "boolean", "default": False,
+                                    "description": "Add density and principal moments/axes of inertia (kg*m^2)"},
+                "include_hidden": {"type": "boolean", "default": False,
+                                   "description": "Count hidden bodies/components"}},
             "required": []
         }
     ),

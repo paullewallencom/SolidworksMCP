@@ -568,11 +568,15 @@ class ConfigPropertiesOperations:
     # Mass properties (whole active document - Part or Assembly)
     # ========================================================================
 
-    def get_mass_properties(self, unit: str = None) -> Dict:
+    def get_mass_properties(self, unit: str = None,
+                            include_moments: bool = False,
+                            include_hidden: bool = False) -> Dict:
         """
         Mass, volume, surface area and centre of mass of the whole active
         Part or Assembly document (vs. body_volume, which is per-body and
-        Part-only).
+        Part-only). include_moments adds density and the principal moments
+        of inertia (kg*m^2) with their axes; include_hidden counts hidden
+        bodies/components too.
         """
         try:
             doc, err = self.get_active_doc()
@@ -583,6 +587,12 @@ class ConfigPropertiesOperations:
             if mp is None:
                 return self._result(False, "CreateMassProperty unavailable",
                     SwErrors.swUnknownError)
+
+            if include_hidden:
+                try:
+                    mp.IncludeHiddenBodiesOrComponents = True
+                except Exception as exc:
+                    logger.debug("IncludeHiddenBodiesOrComponents: %s", exc)
 
             k = self._units.from_meters(1.0, unit)
             unit_str = unit or self._units.default_unit.value
@@ -599,6 +609,21 @@ class ConfigPropertiesOperations:
                 "center_of_mass": [round(float(c) * k, 6) for c in com] if com else None,
                 "unit": unit_str,
             }
+            if include_moments:
+                # NB: the SolidWorks API spells these "Principle..."
+                density = com_get(mp, "Density", default=None)
+                moments = com_get(mp, "PrincipleMomentsOfInertia",
+                                  default=None)
+                axes = com_get(mp, "PrincipleAxesOfInertia", default=None)
+                tensor = com_get(mp, "GetMomentOfInertia", 0, default=None)
+                data["density_kg_m3"] = (round(float(density), 6)
+                                         if density is not None else None)
+                data["principal_moments_kg_m2"] = (
+                    [float(m) for m in moments] if moments else None)
+                data["principal_axes"] = ([float(a) for a in axes]
+                                          if axes else None)
+                data["inertia_tensor_at_com_kg_m2"] = (
+                    [float(v) for v in tensor] if tensor else None)
 
             return self._result(True,
                 f"Mass {data['mass_kg']} kg, volume {data['volume']} {unit_str}^3",

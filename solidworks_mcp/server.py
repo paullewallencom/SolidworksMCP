@@ -1055,7 +1055,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
         elif name == "save_document":
             result = sw_automation.save_document(
-                arguments.get("filepath"), arguments.get("overwrite", False))
+                arguments.get("filepath"), arguments.get("overwrite", False),
+                copy=arguments.get("copy", False),
+                save_referenced=arguments.get("save_referenced", False))
 
         elif name == "close_document":
             result = sw_automation.close_document(
@@ -1392,7 +1394,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
         # -------------------- Mass properties (whole document) --------------------
         elif name == "get_mass_properties":
-            result = sw_automation.get_mass_properties(arguments.get("unit"))
+            result = sw_automation.get_mass_properties(
+                arguments.get("unit"),
+                include_moments=arguments.get("include_moments", False),
+                include_hidden=arguments.get("include_hidden", False))
 
         elif name == "get_bounding_box":
             result = sw_automation.get_bounding_box(

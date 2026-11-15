@@ -55,7 +55,11 @@ TOOLS = [
             "properties": {
                 "filepath": {"type": "string", "description": "Path to save (optional for Save As)"},
                 "overwrite": {"type": "boolean", "default": False,
-                              "description": "Allow replacing an existing different file"}
+                              "description": "Allow replacing an existing different file"},
+                "copy": {"type": "boolean", "default": False,
+                         "description": "Save a copy under filepath; the active document keeps its own path (needs filepath)"},
+                "save_referenced": {"type": "boolean", "default": False,
+                                    "description": "Also save referenced documents (assemblies/drawings; needs filepath)"}
             },
             "required": []
         }
