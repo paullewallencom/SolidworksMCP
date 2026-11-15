@@ -1291,7 +1291,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 merge=arguments.get("merge", True),
                 feature_name=arguments.get("feature_name"),
                 auto_verify=arguments.get("auto_verify", True),
-                unit=arguments.get("unit"))
+                unit=arguments.get("unit"),
+                geometry_pattern=arguments.get("geometry_pattern", False),
+                knit_surfaces=arguments.get("knit_surfaces", False))
 
         elif name == "export_file":
             result = sw_automation.export_file(

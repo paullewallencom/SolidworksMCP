@@ -360,6 +360,10 @@ TOOLS = [
                 "seed_features": {"type": "array", "items": {"type": "string"}},
                 "mirror_bodies": {"type": "array", "items": {"type": "string"}},
                 "merge": {"type": "boolean", "default": True},
+                "geometry_pattern": {"type": "boolean", "default": False,
+                                     "description": "Mirror geometry only (no feature rebuild)"},
+                "knit_surfaces": {"type": "boolean", "default": False,
+                                  "description": "Knit mirrored surface bodies together"},
                 "feature_name": {"type": "string"},
                 "auto_verify": {"type": "boolean", "default": True},
                 "unit": {"type": "string"}

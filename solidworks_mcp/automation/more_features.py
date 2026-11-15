@@ -973,11 +973,15 @@ class MoreFeatureOperations:
                        seed_features: List[str] = None,
                        mirror_bodies: List[str] = None,
                        merge: bool = True, feature_name: str = None,
-                       auto_verify: bool = True, unit: str = None) -> Dict:
+                       auto_verify: bool = True, unit: str = None,
+                       geometry_pattern: bool = False,
+                       knit_surfaces: bool = False) -> Dict:
         """
         Mirror features or bodies about a plane/planar face
         (InsertMirrorFeature2). Marks: mirror plane mark=2, features/bodies
-        mark=1.
+        mark=1. Localized default plane names are resolved.
+        geometry_pattern: mirror geometry only (faster, no feature rebuild).
+        knit_surfaces: knit mirrored surface bodies together.
         """
         try:
             doc, err = self.get_active_doc()
@@ -995,8 +999,10 @@ class MoreFeatureOperations:
                     doc, origin_m, normalize(mirror_face_ray["direction"]),
                     sel_type=int(SwSelectTypeCode.swSelFACES), mark=2)
             elif mirror_plane:
-                picked = select_by_id2(doc, mirror_plane, "PLANE", mark=2) or \
-                    select_by_id2(doc, mirror_plane, "FACE", mark=2)
+                resolved = (self.resolve_plane_name(doc, mirror_plane)
+                            or mirror_plane)
+                picked = (select_by_id2(doc, resolved, "PLANE", mark=2)
+                          or select_by_id2(doc, mirror_plane, "FACE", mark=2))
             if not picked:
                 return self._result(False,
                     "Could not select mirror plane/face",
@@ -1029,9 +1035,9 @@ class MoreFeatureOperations:
             try:
                 feat = fm.InsertMirrorFeature2(
                     mirror_body,        # BMirrorBody
-                    False,              # BGeometryPattern
+                    bool(geometry_pattern),   # BGeometryPattern
                     bool(merge),        # BMerge
-                    False,              # BKnit
+                    bool(knit_surfaces),      # BKnit
                     0)                  # ScopeOptions
             except Exception as e:
                 api_error = str(e)
