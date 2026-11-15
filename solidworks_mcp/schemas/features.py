@@ -348,7 +348,17 @@ TOOLS = [
             "properties": {
                 "filepath": {"type": "string", "description": "Output path; extension selects format"},
                 "overwrite": {"type": "boolean", "default": False,
-                              "description": "Allow replacing an existing file"}
+                              "description": "Allow replacing an existing file"},
+                "step_ap": {"type": "integer", "enum": [203, 214, 242],
+                            "description": "STEP application protocol (.step/.stp only)"},
+                "configuration": {"type": "string",
+                                  "description": "Export this configuration; the active one is restored afterwards"},
+                "stl": {"type": "object",
+                        "description": "STL options (.stl only)",
+                        "properties": {
+                            "binary": {"type": "boolean"},
+                            "units": {"type": "string", "enum": ["mm", "cm", "m", "in", "ft"]},
+                            "quality": {"type": "string", "enum": ["coarse", "fine"]}}}
             },
             "required": ["filepath"]
         }

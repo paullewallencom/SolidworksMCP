@@ -861,7 +861,139 @@ class MoreFeatureOperations:
     # Export
     # ========================================================================
 
-    def export_file(self, filepath: str, overwrite: bool = True) -> Dict:
+    # swUserPreferenceIntegerValue_e / swUserPreferenceToggle_e (swconst.tlb)
+    _PREF_STEP_AP = 75
+    _PREF_STL_QUALITY = 78
+    _PREF_STL_UNITS = 211
+    _TOGGLE_STL_BINARY = 69
+    _STEP_APS = (203, 214, 242)
+    _STL_QUALITY = {"coarse": 1, "fine": 2}
+    _LENGTH_UNIT_CODES = {"mm": 0, "cm": 1, "m": 2, "in": 3, "ft": 4}
+
+    def export_file(self, filepath: str, overwrite: bool = True,
+                    step_ap: int = None, configuration: str = None,
+                    stl: Dict = None) -> Dict:
+        """
+        Export with optional format settings:
+        step_ap: STEP application protocol 203, 214 or 242;
+        configuration: export this configuration (the previously active one
+            is restored afterwards);
+        stl: {"binary": bool, "units": mm|cm|m|in|ft, "quality":
+            coarse|fine}.
+        User preferences changed for the export are restored afterwards.
+        """
+        app = self._sw_app
+        saved_ints = {}
+        saved_toggles = {}
+        previous_config = None
+        try:
+            doc, err = self.get_active_doc()
+            if err:
+                return err
+            ext = os.path.splitext(filepath or "")[1].lower()
+
+            int_changes = {}
+            toggle_changes = {}
+            if step_ap is not None:
+                if ext not in (".step", ".stp"):
+                    return self._result(False,
+                        "step_ap only applies to .step/.stp exports",
+                        SwErrors.swInvalidInput)
+                if int(step_ap) not in self._STEP_APS:
+                    return self._result(False,
+                        f"step_ap must be one of {self._STEP_APS}",
+                        SwErrors.swInvalidInput)
+                int_changes[self._PREF_STEP_AP] = int(step_ap)
+            if stl:
+                if ext != ".stl":
+                    return self._result(False,
+                        "stl options only apply to .stl exports",
+                        SwErrors.swInvalidInput)
+                if "binary" in stl:
+                    toggle_changes[self._TOGGLE_STL_BINARY] = bool(stl["binary"])
+                if "units" in stl:
+                    code = self._LENGTH_UNIT_CODES.get(str(stl["units"]).lower())
+                    if code is None:
+                        return self._result(False,
+                            f"stl.units must be one of "
+                            f"{sorted(self._LENGTH_UNIT_CODES)}",
+                            SwErrors.swInvalidInput)
+                    int_changes[self._PREF_STL_UNITS] = code
+                if "quality" in stl:
+                    code = self._STL_QUALITY.get(str(stl["quality"]).lower())
+                    if code is None:
+                        return self._result(False,
+                            "stl.quality must be 'coarse' or 'fine'",
+                            SwErrors.swInvalidInput)
+                    int_changes[self._PREF_STL_QUALITY] = code
+
+            if configuration:
+                mgr = com_get(doc, "ConfigurationManager", default=None)
+                previous_config = com_get(com_get(
+                    mgr, "ActiveConfiguration", default=None), "Name",
+                    default=None)
+                if configuration != previous_config:
+                    switched = self.activate_configuration(configuration)
+                    if not switched.get("success"):
+                        previous_config = None
+                        return switched
+                else:
+                    previous_config = None
+
+            for pref, value in int_changes.items():
+                saved_ints[pref] = com_get(
+                    app, "GetUserPreferenceIntegerValue", pref, default=None)
+                app.SetUserPreferenceIntegerValue(pref, value)
+                if com_get(app, "GetUserPreferenceIntegerValue", pref,
+                           default=None) != value:
+                    return self._result(False,
+                        f"Could not apply export preference {pref}={value}",
+                        SwErrors.swExportError)
+            for pref, value in toggle_changes.items():
+                saved_toggles[pref] = com_get(
+                    app, "GetUserPreferenceToggle", pref, default=None)
+                app.SetUserPreferenceToggle(pref, value)
+                if bool(com_get(app, "GetUserPreferenceToggle", pref,
+                                default=None)) != value:
+                    return self._result(False,
+                        f"Could not apply export toggle {pref}={value}",
+                        SwErrors.swExportError)
+
+            result = self._export_file_core(filepath, overwrite)
+            if result.get("success"):
+                options = {}
+                if step_ap is not None:
+                    options["step_ap"] = int(step_ap)
+                if configuration:
+                    options["configuration"] = configuration
+                if stl:
+                    options["stl"] = stl
+                if options:
+                    result.setdefault("data", {})["options"] = options
+            return result
+        except Exception as e:
+            logger.error("Export error: %s\n%s", e, traceback.format_exc())
+            return self._result(False, f"Error: {e}", SwErrors.swExportError)
+        finally:
+            for pref, old in saved_ints.items():
+                if old is not None:
+                    try:
+                        app.SetUserPreferenceIntegerValue(pref, old)
+                    except Exception as exc:
+                        logger.debug("restore pref %s failed: %s", pref, exc)
+            for pref, old in saved_toggles.items():
+                if old is not None:
+                    try:
+                        app.SetUserPreferenceToggle(pref, bool(old))
+                    except Exception as exc:
+                        logger.debug("restore toggle %s failed: %s", pref, exc)
+            if previous_config:
+                try:
+                    self.activate_configuration(previous_config)
+                except Exception as exc:
+                    logger.debug("restore configuration failed: %s", exc)
+
+    def _export_file_core(self, filepath: str, overwrite: bool = True) -> Dict:
         """
         Export the active document to a neutral format by extension:
         STEP (.step/.stp), STL (.stl), IGES (.igs/.iges), Parasolid (.x_t/.x_b),

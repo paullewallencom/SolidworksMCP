@@ -1281,7 +1281,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
         elif name == "export_file":
             result = sw_automation.export_file(
-                arguments.get("filepath", ""), arguments.get("overwrite", False))
+                arguments.get("filepath", ""), arguments.get("overwrite", False),
+                step_ap=arguments.get("step_ap"),
+                configuration=arguments.get("configuration"),
+                stl=arguments.get("stl"))
 
         elif name == "list_features":
             result = _list_features_fixed()
