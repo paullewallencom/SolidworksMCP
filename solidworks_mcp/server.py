@@ -1152,7 +1152,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 expected_merge_bodies=arguments.get("expected_merge_bodies"),
                 unit=arguments.get("unit"),
                 draft_angle_deg=arguments.get("draft_angle_deg", 0.0),
-                draft_outward=arguments.get("draft_outward", False))
+                draft_outward=arguments.get("draft_outward", False),
+                depth2=arguments.get("depth2"),
+                draft_angle2_deg=arguments.get("draft_angle2_deg", 0.0))
 
         elif name == "advanced_cut":
             result = sw_automation.advanced_cut(
@@ -1177,7 +1179,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 expected_merge_bodies=arguments.get("expected_merge_bodies"),
                 unit=arguments.get("unit"),
                 draft_angle_deg=arguments.get("draft_angle_deg", 0.0),
-                draft_outward=arguments.get("draft_outward", False))
+                draft_outward=arguments.get("draft_outward", False),
+                depth2=arguments.get("depth2"),
+                draft_angle2_deg=arguments.get("draft_angle2_deg", 0.0))
 
         elif name == "fillet_edges":
             result = sw_automation.fillet_edges(

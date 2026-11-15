@@ -584,8 +584,35 @@ class AdvancedFeatureOperations:
         draft_out = bool(params.get("draft_outward", False))
         draft_rad = math.radians(draft_deg)
 
-        double_ended = end_condition == "through_all_both"
-        if double_ended:
+        depth2 = params.get("depth2")
+        draft2_deg = float(params.get("draft_angle2_deg") or 0.0)
+        if depth2 is not None:
+            if end_condition != "blind":
+                return self._result(False,
+                    "depth2 (second direction) needs end_condition 'blind'",
+                    SwErrors.swInvalidInput, {"end_condition": end_condition})
+            if float(depth2) <= 0:
+                return self._result(False, "depth2 must be positive",
+                    SwErrors.swInvalidInput, {"depth2": depth2})
+        if not 0.0 <= draft2_deg < 90.0:
+            return self._result(False,
+                "draft_angle2_deg must be in [0, 90)", SwErrors.swInvalidInput,
+                {"draft_angle2_deg": draft2_deg})
+        if draft2_deg > 0 and depth2 is None:
+            return self._result(False,
+                "draft_angle2_deg needs depth2 (a second direction)",
+                SwErrors.swInvalidInput)
+        depth2_m = (self._units.to_meters(float(depth2), unit)
+                    if depth2 is not None else 0.0)
+        draft2_on = draft2_deg > 0.0
+        draft2_rad = math.radians(draft2_deg)
+
+        double_ended = (end_condition == "through_all_both"
+                        or depth2 is not None)
+        if depth2 is not None:
+            t1 = END_CONDITION_MAP["blind"]
+            t2 = END_CONDITION_MAP["blind"]
+        elif double_ended:
             t1 = END_CONDITION_MAP["through_all"]
             t2 = END_CONDITION_MAP["through_all"]
         else:
@@ -669,10 +696,10 @@ class AdvancedFeatureOperations:
                     False,               # Flip - flip side to cut
                     direction_flip,      # Dir
                     t1, t2,              # T1, T2 end conditions
-                    depth_m, 0.0,        # D1, D2
-                    draft_on, False,     # Dchk1, Dchk2 (draft)
-                    draft_out, False,    # Ddir1, Ddir2
-                    draft_rad, 0.0,      # Dang1, Dang2
+                    depth_m, depth2_m,   # D1, D2
+                    draft_on, draft2_on,  # Dchk1, Dchk2 (draft)
+                    draft_out, draft_out,  # Ddir1, Ddir2
+                    draft_rad, draft2_rad,  # Dang1, Dang2
                     offset_reverse, False,      # OffsetReverse1, 2
                     translate_surface, False,   # TranslateSurface1, 2
                     bool(params.get("normal_cut", False)),  # NormalCut
@@ -689,10 +716,10 @@ class AdvancedFeatureOperations:
                     False,               # Flip
                     direction_flip,      # Dir
                     t1, t2,              # T1, T2
-                    depth_m, 0.0,        # D1, D2
-                    draft_on, False,     # Dchk1, Dchk2
-                    draft_out, False,    # Ddir1, Ddir2
-                    draft_rad, 0.0,      # Dang1, Dang2
+                    depth_m, depth2_m,   # D1, D2
+                    draft_on, draft2_on,  # Dchk1, Dchk2
+                    draft_out, draft_out,  # Ddir1, Ddir2
+                    draft_rad, draft2_rad,  # Dang1, Dang2
                     offset_reverse, False,      # OffsetReverse1, 2
                     translate_surface, False,   # TranslateSurface1, 2
                     bool(params["merge"]),      # Merge
@@ -1055,7 +1082,9 @@ class AdvancedFeatureOperations:
                          expected_merge_bodies: List[str] = None,
                          unit: str = None,
                          draft_angle_deg: float = 0.0,
-                         draft_outward: bool = False) -> Dict:
+                         draft_outward: bool = False,
+                         depth2: float = None,
+                         draft_angle2_deg: float = 0.0) -> Dict:
         """
         Full-featured Boss-Extrude via typed IFeatureManager.FeatureExtrusion3.
         See advanced_cut for the cut variant. depth is used as the offset
@@ -1090,6 +1119,8 @@ class AdvancedFeatureOperations:
                 "expected_merge_bodies": expected_merge_bodies,
                 "draft_angle_deg": draft_angle_deg,
                 "draft_outward": draft_outward,
+                "depth2": depth2,
+                "draft_angle2_deg": draft_angle2_deg,
             }
             return self._create_extrusion_feature(False, sketch_name,
                                                   params, unit)
@@ -1119,7 +1150,9 @@ class AdvancedFeatureOperations:
                      expected_merge_bodies: List[str] = None,
                      unit: str = None,
                      draft_angle_deg: float = 0.0,
-                     draft_outward: bool = False) -> Dict:
+                     draft_outward: bool = False,
+                     depth2: float = None,
+                     draft_angle2_deg: float = 0.0) -> Dict:
         """
         Full-featured Cut-Extrude via typed IFeatureManager.FeatureCut4.
         scope_bodies limits the cut to the named bodies (Mark=8 selection) -
@@ -1159,6 +1192,8 @@ class AdvancedFeatureOperations:
                 "expected_merge_bodies": expected_merge_bodies,
                 "draft_angle_deg": draft_angle_deg,
                 "draft_outward": draft_outward,
+                "depth2": depth2,
+                "draft_angle2_deg": draft_angle2_deg,
             }
             return self._create_extrusion_feature(True, sketch_name,
                                                   params, unit)

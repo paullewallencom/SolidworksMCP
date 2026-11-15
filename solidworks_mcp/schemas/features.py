@@ -89,6 +89,10 @@ TOOLS = [
                                     "description": "Draft (taper) angle of the extrusion side walls in degrees; 0 = none"},
                 "draft_outward": {"type": "boolean", "default": False,
                                   "description": "Draft outward instead of inward"},
+                "depth2": {"type": "number", "exclusiveMinimum": 0,
+                           "description": "Second direction depth (blind only): extrudes depth one way and depth2 the other"},
+                "draft_angle2_deg": {"type": "number", "default": 0, "minimum": 0, "exclusiveMaximum": 90,
+                                     "description": "Draft of the second direction (needs depth2)"},
                 "expected_merge_bodies": {"type": "array", "items": {"type": "string"},
                                           "description": "Bodies ALLOWED to be swallowed by the merge; if any other body merges, the feature is rolled back with an error"},
                 "unit": {"type": "string"}
@@ -139,6 +143,10 @@ TOOLS = [
                                     "description": "Draft (taper) angle of the extrusion side walls in degrees; 0 = none"},
                 "draft_outward": {"type": "boolean", "default": False,
                                   "description": "Draft outward instead of inward"},
+                "depth2": {"type": "number", "exclusiveMinimum": 0,
+                           "description": "Second direction depth (blind only): extrudes depth one way and depth2 the other"},
+                "draft_angle2_deg": {"type": "number", "default": 0, "minimum": 0, "exclusiveMaximum": 90,
+                                     "description": "Draft of the second direction (needs depth2)"},
                 "expected_merge_bodies": {"type": "array", "items": {"type": "string"},
                                           "description": "Bodies ALLOWED to be merged/swallowed; any other merged body rolls the feature back with an error"},
                 "unit": {"type": "string"}
