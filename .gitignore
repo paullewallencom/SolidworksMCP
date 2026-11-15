@@ -71,3 +71,16 @@ tests/*_probe.py
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# CAD models and exports are never uploaded
+CAD/
+*.sldprt
+*.sldasm
+*.slddrw
+*.step
+*.stp
+*.stl
+*.igs
+*.iges
+*.x_t
+*.3mf
