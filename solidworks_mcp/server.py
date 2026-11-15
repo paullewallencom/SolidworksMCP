@@ -1187,7 +1187,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 auto_verify=arguments.get("auto_verify", True),
                 unit=arguments.get("unit"),
                 require_all_selections=arguments.get(
-                    "require_all_selections", True))
+                    "require_all_selections", True),
+                propagate_tangent=arguments.get("propagate_tangent", True),
+                keep_features=arguments.get("keep_features", True))
 
         elif name == "chamfer_edges":
             result = sw_automation.chamfer_edges(
@@ -1198,7 +1200,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 auto_verify=arguments.get("auto_verify", True),
                 unit=arguments.get("unit"),
                 require_all_selections=arguments.get(
-                    "require_all_selections", True))
+                    "require_all_selections", True),
+                chamfer_type=arguments.get("chamfer_type", "angle_distance"),
+                distance2=arguments.get("distance2"),
+                flip_direction=arguments.get("flip_direction", False),
+                propagate_tangent=arguments.get("propagate_tangent", False),
+                keep_features=arguments.get("keep_features", False))
 
         elif name == "revolve_boss":
             result = sw_automation.revolve_boss(

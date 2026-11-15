@@ -569,10 +569,14 @@ class MoreFeatureOperations:
     def fillet_edges(self, radius: float = 2.0, edge_rays: List[Dict] = None,
                      feature_name: str = None, auto_verify: bool = True,
                      unit: str = None,
-                     require_all_selections: bool = True) -> Dict:
+                     require_all_selections: bool = True,
+                     propagate_tangent: bool = True,
+                     keep_features: bool = True) -> Dict:
         """
         Constant-radius fillet (FeatureFillet3). Edges are selected by rays
         (edge_rays) or must be pre-selected if edge_rays is omitted.
+        propagate_tangent: continue along tangent-connected edges (default);
+        keep_features: keep features the fillet would otherwise consume.
         """
         try:
             doc, err = self.get_active_doc()
@@ -602,9 +606,16 @@ class MoreFeatureOperations:
             api_error = None
             # Verified SW2026: Options=195, Ftyp=0 (constant radius), array
             # params passed as 0 (NOT None - None returns a null feature).
+            # 195 = Propagate(1) + UniformRadius(2) + AttachEdges(64) +
+            # KeepFeatures(128) (swFeatureFilletOptions_e)
+            fillet_options = 2 | 64
+            if propagate_tangent:
+                fillet_options |= 1
+            if keep_features:
+                fillet_options |= 128
             try:
                 feat = fm.FeatureFillet3(
-                    195,        # Options (propagate + defaults)
+                    fillet_options,
                     radius_m,   # R1
                     0.0, 0.0,   # R2, Rho
                     0,          # Ftyp = constant size
@@ -616,7 +627,9 @@ class MoreFeatureOperations:
 
             return self._verify_and_finish(
                 doc, feat, "Fillet", bodies_before,
-                extra={"radius": radius, "api_error": api_error},
+                extra={"radius": radius, "propagate_tangent": propagate_tangent,
+                       "keep_features": keep_features,
+                       "api_error": api_error},
                 feature_name=feature_name, auto_verify=auto_verify,
                 total_faces_before=total_before)
         except Exception as e:
@@ -626,10 +639,21 @@ class MoreFeatureOperations:
     def chamfer_edges(self, distance: float = 2.0, angle: float = 45.0,
                       edge_rays: List[Dict] = None, feature_name: str = None,
                       auto_verify: bool = True, unit: str = None,
-                      require_all_selections: bool = True) -> Dict:
+                      require_all_selections: bool = True,
+                      chamfer_type: str = "angle_distance",
+                      distance2: float = None, flip_direction: bool = False,
+                      propagate_tangent: bool = False,
+                      keep_features: bool = False) -> Dict:
         """
-        Distance-angle chamfer (InsertFeatureChamfer). Edges selected by rays
-        (edge_rays) or pre-selected.
+        Chamfer (InsertFeatureChamfer). Edges selected by rays (edge_rays)
+        or pre-selected.
+
+        chamfer_type: 'angle_distance' (distance + angle, default),
+            'distance_distance' (distance and distance2) or
+            'equal_distance' (distance on both faces).
+        flip_direction: swap which face gets the first distance.
+        propagate_tangent: continue along tangent-connected edges.
+        keep_features: keep features that would be consumed by the chamfer.
         """
         try:
             import math
@@ -651,22 +675,51 @@ class MoreFeatureOperations:
                     return self._partial_selection_error(
                         doc, "Chamfer", len(edge_rays), n, misses)
 
+            # swChamferType_e. The native EqualDistance type (16) produced a
+            # dead feature on SW2025, so 'equal_distance' is a
+            # distance-distance chamfer with both distances equal.
+            types = {"angle_distance": 1, "distance_distance": 2,
+                     "equal_distance": 2}
+            if chamfer_type not in types:
+                return self._result(False,
+                    f"chamfer_type must be one of {sorted(types)}",
+                    SwErrors.swInvalidInput, {"chamfer_type": chamfer_type})
+            if chamfer_type == "distance_distance" and not distance2:
+                return self._result(False,
+                    "distance_distance needs a positive distance2",
+                    SwErrors.swInvalidInput)
+            if chamfer_type != "distance_distance" and distance2 is not None:
+                return self._result(False,
+                    "distance2 only applies to chamfer_type "
+                    "'distance_distance'", SwErrors.swInvalidInput)
+
             dist_m = self._units.to_meters(distance, unit)
+            dist2_m = (self._units.to_meters(distance2, unit)
+                       if distance2 else 0.0)
+            if chamfer_type == "equal_distance":
+                dist2_m = dist_m
             angle_rad = math.radians(angle)
+            # Verified SW2026: the legacy default is Options=1 with the
+            # angle-distance type, so "flip" is expressed relative to that.
+            options = 0 if flip_direction else 1
+            if propagate_tangent:
+                options |= 4        # swFeatureChamferTangentPropagation
+            if keep_features:
+                options |= 2        # swFeatureChamferKeepFeature
             bodies_before = len(self._get_solid_bodies(doc))
             total_before = self._total_faces(doc)
             fm = self._typed_fm(doc)
 
             feat = None
             api_error = None
-            # Verified SW2026: Options=1, ChamferType=1 (angle-distance).
             # ChamferType=0 produced a dead (0-face) feature.
             try:
                 feat = fm.InsertFeatureChamfer(
-                    1,          # Options
-                    1,          # ChamferType: angle-distance
-                    dist_m, angle_rad,
-                    0.0, 0.0, 0.0, 0.0)
+                    options,
+                    types[chamfer_type],
+                    dist_m,
+                    angle_rad if chamfer_type == "angle_distance" else 0.0,
+                    dist2_m, 0.0, 0.0, 0.0)
             except Exception as e:
                 api_error = str(e)
                 logger.debug(f"InsertFeatureChamfer failed: {e}")
@@ -674,6 +727,7 @@ class MoreFeatureOperations:
             return self._verify_and_finish(
                 doc, feat, "Chamfer", bodies_before,
                 extra={"distance": distance, "angle": angle,
+                       "chamfer_type": chamfer_type, "distance2": distance2,
                        "api_error": api_error},
                 feature_name=feature_name, auto_verify=auto_verify,
                 total_faces_before=total_before)
