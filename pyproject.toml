@@ -33,7 +33,7 @@ classifiers = [
 # comparison tools use it throughout - only the deep-vectorization backend,
 # which pulls in several gigabytes of CUDA wheels, is an extra.
 dependencies = [
-    "mcp>=1.0.0",
+    "mcp==1.30.0",
     "python-dotenv>=1.0.0",
     "pywin32>=306; sys_platform == 'win32'",
     "numpy>=1.26",
