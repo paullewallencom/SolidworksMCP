@@ -76,6 +76,10 @@ class BodyOperations:
 
     def _body_info(self, body, unit: Optional[str] = None) -> Dict:
         """Collect body info: name, visibility, bbox (display units), faces."""
+        # Generated IBody2 accessors avoid repeated dynamic COM member lookup.
+        wrapped = typed(body, "IBody2")
+        if wrapped is not None:
+            body = wrapped
         info = {
             "name": com_get(body, "Name", default="<unknown>"),
             "visible": bool(com_get(body, "Visible", default=True)),
