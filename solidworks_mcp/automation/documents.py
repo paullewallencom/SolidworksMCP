@@ -609,37 +609,17 @@ class DocumentOperations:
 
             docs = []
 
-            # GetFirstDocument is a PROPERTY in SW 2025 COM, not a method.
-            # Calling it as a method raises DISP_E_MEMBERNOTFOUND
-            # (-2147352573, "Member not found").
-            try:
-                doc = self._sw_app.GetFirstDocument
-            except AttributeError:
-                doc = self._sw_app.GetFirstDocument()
-
-            while doc:
+            type_names = {1: "Part", 2: "Assembly", 3: "Drawing"}
+            doc = com_get(self._sw_app, "GetFirstDocument")
+            while doc is not None:
                 try:
-                    # GetTitle / GetType are properties in SW 2025
-                    title = doc.GetTitle
-                    try:
-                        doc_type = doc.GetType
-                    except:
-                        doc_type = doc.GetType()
+                    title = com_get(doc, "GetTitle")
+                    doc_type = com_get(doc, "GetType")
+                    docs.append({"title": title, "type": type_names.get(doc_type, "Unknown")})
+                except Exception as exc:
+                    logger.debug(f"Could not read open document information: {exc}")
 
-                    type_names = {1: "Part", 2: "Assembly", 3: "Drawing"}
-
-                    docs.append({
-                        "title": title,
-                        "type": type_names.get(doc_type, "Unknown")
-                    })
-                except:
-                    pass
-
-                # GetNext is a PROPERTY in SW 2025 COM
-                try:
-                    doc = doc.GetNext
-                except:
-                    break
+                doc = com_get(doc, "GetNext", default=None)
 
             return self._result(True, f"{len(docs)} document(s) open",
                               SwErrors.swSuccess, {"documents": docs})
