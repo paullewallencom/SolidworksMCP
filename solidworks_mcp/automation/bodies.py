@@ -564,6 +564,13 @@ class BodyOperations:
                           else ""))
                 if min_clearance is not None:
                     ok = False
+            elif (min_clearance is not None and float(min_clearance) > 0
+                  and data["min_distance"] is None):
+                data["required_clearance"] = float(min_clearance)
+                data["clearance_ok"] = None
+                return self._result(False,
+                    "Minimum distance unavailable; required clearance unknown",
+                    SwErrors.swUnknownError, data)
             else:
                 msg = (f"Clearance '{body_a}' <-> '{body_b}': "
                        f"{data['min_distance']} {unit_str}")
