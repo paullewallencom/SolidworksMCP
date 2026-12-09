@@ -120,6 +120,33 @@ class BodyClearanceTests(unittest.TestCase):
         self.assertIsNone(result["data"]["interference"])
         self.assertIsNone(result["data"]["min_distance"])
 
+    def test_no_overlap_cannot_prove_positive_gap_without_distance(self):
+        for calculated, distance in ((False, None), (True, -1)):
+            with self.subTest(calculated=calculated, distance=distance):
+                self.measure.Calculate.return_value = calculated
+                self.measure.Distance = distance
+                result = self.check(0.1)
+                self.assertFalse(result["success"])
+                self.assertEqual(result["error_code"], SwErrors.swUnknownError)
+                data = result["data"]
+                self.assertFalse(data["interference"])
+                self.assertEqual(data["intersection_volume"], 0)
+                self.assertIsNone(data["min_distance"])
+                self.assertEqual(data["required_clearance"], 0.1)
+                self.assertIsNone(data["clearance_ok"])
+
+    def test_no_overlap_suffices_for_zero_or_unspecified_gap(self):
+        self.measure.Calculate.return_value = False
+        for required in (0, None):
+            with self.subTest(required=required):
+                result = self.check(required)
+                self.assertTrue(result["success"], result)
+                self.assertIsNone(result["data"]["min_distance"])
+                if required is None:
+                    self.assertNotIn("clearance_ok", result["data"])
+                else:
+                    self.assertTrue(result["data"]["clearance_ok"])
+
     def test_unknown_body_does_not_start_measurement(self):
         result = self.sw.check_clearance("Missing", "Tray")
         self.assertEqual(result["error_code"], SwErrors.swSelectionError)
