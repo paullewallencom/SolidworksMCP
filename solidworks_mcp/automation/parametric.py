@@ -2243,8 +2243,16 @@ class ParametricSketchOperations:
                 member.get("type") in {"circle", "ellipse"} or
                 (member.get("type") == "arc" and
                  (coincident_ends or not start or not end))))
-            degree_closed = intrinsic_closed or (bool(component) and all(
-                len(adjacency[member]) >= 1 for member in component))
+            # Connectivity alone does not imply closure: an open chain
+            # also has neighbors at every segment. Require two incidences
+            # at each endpoint, and both endpoints on every member.
+            component_ids = set(component)
+            degree_closed = intrinsic_closed or (
+                all(entities_by_id[mid].get("start") and
+                    entities_by_id[mid].get("end") for mid in component)
+                and all(sum(mid in component_ids for mid in ids) == 2
+                        for ids in endpoint_to_entities.values()
+                        if any(mid in component_ids for mid in ids)))
             contours.append({"id": f"contour_{len(contours) + 1:03d}",
                              "entities": component, "closed": degree_closed})
         return contours
