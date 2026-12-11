@@ -1124,7 +1124,8 @@ class ViewOperations:
             if os.path.exists(path):
                 os.remove(path)
         except Exception as e:
-            logger.debug(f"Stale screenshot remove failed: {e}")
+            return self._result(False, f"Could not remove stale screenshot: {e}",
+                                SwErrors.swExportError)
 
         # SaveAs3 exports the active view to an image for image extensions
         saved = False
@@ -1133,13 +1134,13 @@ class ViewOperations:
             saved = bool(doc.SaveAs3(path, 0, 1))
         except Exception as e:
             logger.debug(f"SaveAs3 failed: {e}")
-        if not saved:
-            saved = os.path.exists(path)  # False retval but file written
+        saved = os.path.isfile(path) and os.path.getsize(path) > 0
         if saved:
             capture_method = "save_as3"
         if not saved:
             try:
-                saved = bool(doc.SaveBMP(path, width or 0, height or 0))
+                doc.SaveBMP(path, width or 0, height or 0)
+                saved = os.path.isfile(path) and os.path.getsize(path) > 0
                 if saved:
                     capture_method = "save_bmp"
             except Exception as e:
@@ -1184,10 +1185,16 @@ class ViewOperations:
         # on-screen crop of the real graphics viewport.
         if readability and readability.get("frame_unreadable"):
             root, ext = os.path.splitext(path)
-            fallback_path = root + ".viewport-fallback" + (ext or ".png")
+            import tempfile
+            fd, fallback_path = tempfile.mkstemp(
+                prefix=".viewport-fallback-", suffix=ext or ".png",
+                dir=out_dir)
+            os.close(fd)
             fallback = self._capture_sw_viewport(
                 fallback_path, compress, width, height)
-            if fallback.get("success"):
+            if (fallback.get("success") and os.path.isfile(fallback_path)
+                    and os.path.getsize(fallback_path) > 0
+                    and (fallback.get("data") or {}).get("frame_unreadable") is False):
                 try:
                     os.replace(fallback_path, path)
                     fallback_info = dict(fallback.get("data") or {})
