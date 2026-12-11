@@ -919,7 +919,8 @@ class ViewOperations:
                         return True
                     l, t, r, b = win32gui.GetWindowRect(hwnd)
                     area = max(0, r - l) * max(0, b - t)
-                    candidates.append((area, hwnd))
+                    if area > 0:
+                        candidates.append((area, hwnd))
                 except Exception:
                     pass
                 return True
@@ -944,8 +945,10 @@ class ViewOperations:
             import win32gui
 
             frame = win32gui.GetWindowRect(hwnd)
-            frame_w = max(1, frame[2] - frame[0])
-            frame_h = max(1, frame[3] - frame[1])
+            frame_w = frame[2] - frame[0]
+            frame_h = frame[3] - frame[1]
+            if frame_w <= 0 or frame_h <= 0:
+                return None
             physical_left = int(com_get(
                 self._sw_app, "FrameLeft", default=frame[0]))
             physical_top = int(com_get(
@@ -1020,6 +1023,8 @@ class ViewOperations:
                 elif title == "swCmdMgr":
                     top = max(top, rect[3])
 
+            left, top = max(left, frame[0]), max(top, frame[1])
+            right, bottom = min(right, frame[2]), min(bottom, frame[3])
             if right - left < 200 or bottom - top < 120:
                 return None
 
