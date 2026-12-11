@@ -1979,8 +1979,8 @@ class ParametricSketchOperations:
                     end_m = [self._units.to_meters(value, unit)
                              for value in end] + [0.0]
                     values = list(curve_typed.GetTessPts(
-                        self._units.to_meters(chord_mm, unit),
-                        self._units.to_meters(length_mm, unit),
+                        self._units.to_meters(chord_mm, "mm"),
+                        self._units.to_meters(length_mm, "mm"),
                         start_m, end_m) or [])
                     points = [
                         [self._units.from_meters(float(values[index]), unit),
@@ -2107,6 +2107,10 @@ class ParametricSketchOperations:
                 not math.isfinite(parameter_end) or
                 parameter_start == parameter_end):
             raise RuntimeError("ICurve parameter range is invalid")
+        chord_tolerance_mm = float(chord_tolerance_mm)
+        if not math.isfinite(chord_tolerance_mm) or chord_tolerance_mm <= 0:
+            raise RuntimeError("Chord tolerance must be finite and positive")
+        mm_per_unit = self._units.to_meters(1.0, unit) * 1000.0
         max_evaluations = max(32, min(int(max_evaluations), 16384))
         initial_intervals = max(
             4, min(64, int(math.ceil(max(1, source_fit_count) / 8.0))))
@@ -2164,8 +2168,9 @@ class ParametricSketchOperations:
                               for value in quarter_parameters]
             error = max(chord_distance(point, p0, p1)
                         for point in quarter_points)
-            if error <= float(chord_tolerance_mm):
-                accepted_error = max(accepted_error, error)
+            error_mm = error * mm_per_unit
+            if error_mm <= chord_tolerance_mm:
+                accepted_error = max(accepted_error, error_mm)
                 output.append(p1)
                 return
             if depth >= 20:
