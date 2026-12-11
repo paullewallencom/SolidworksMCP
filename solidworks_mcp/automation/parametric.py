@@ -2082,19 +2082,6 @@ class ParametricSketchOperations:
                         [self._units.from_meters(float(values[i]), unit),
                          self._units.from_meters(float(values[i + 1]), unit)]
                         for i in range(0, len(values) - 2, 3)]
-        elif kind == "ellipse":
-            for key, member in (("major_point", "GetMajorPoint2"),
-                                ("minor_point", "GetMinorPoint2")):
-                point = com_get(segment, member, default=None)
-                coords = self._point_coords(point, unit)
-                if coords is not None:
-                    item[key] = coords[:2]
-            if item.get("center") and item.get("major_point"):
-                item["major_radius"] = math.dist(
-                    item["center"], item["major_point"])
-            if item.get("center") and item.get("minor_point"):
-                item["minor_radius"] = math.dist(
-                    item["center"], item["minor_point"])
         return item
 
     def _adaptive_curve_points(self, curve, unit, chord_tolerance_mm,
@@ -2567,11 +2554,12 @@ class ParametricSketchOperations:
                                 f"{entity['center'][1]})")
                         ET.SubElement(layer, "ellipse", attrs)
                 elif entity["type"] in {"spline", "b_spline"}:
-                    points = (entity.get("fit_points") or
-                              entity.get("evaluation_points") or
+                    points = (entity.get("evaluation_points") or
+                              entity.get("tessellation_points") or
                               self._sample_nurbs(
                                   entity.get("nurbs") or {},
-                                  float(view.get("spline_sample_step", 0.1))))
+                                  float(view.get("spline_sample_step", 0.1))) or
+                              entity.get("fit_points"))
                     if points:
                         attrs["d"] = "M " + " L ".join(
                             f"{p[0]} {p[1]}" for p in points)
@@ -2623,7 +2611,10 @@ class ParametricSketchOperations:
 
     def _sample_geometry_entities(self, geometry, step):
         """Sample supported CAD primitives without discarding entity ownership."""
-        safe_step = max(1e-9, float(step))
+        safe_step = float(step)
+        if not math.isfinite(safe_step) or safe_step <= 0:
+            raise ValueError("Sampling step must be finite and positive")
+        safe_step = max(1e-9, safe_step)
         sampled = []
         for entity in geometry.get("entities", []):
             if entity.get("construction"):
