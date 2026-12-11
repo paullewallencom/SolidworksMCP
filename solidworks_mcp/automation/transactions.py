@@ -155,7 +155,7 @@ class TransactionOperations:
         path = os.path.abspath(path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if os.path.exists(path):
-            os.remove(path)
+            return {"success": False, "path": path, "error": "Checkpoint destination already exists"}
         errors, warnings = out_i4(), out_i4()
         ok = False
         try:
@@ -219,11 +219,19 @@ class TransactionOperations:
         keep_last = max(1, int(checkpoint.get(
             "keep_last_n", getattr(self._config, "keep_last_n_checkpoints", 10))))
         directory = Path(saved["path"]).parent
-        checkpoints = sorted(directory.glob("*.SLDPRT"),
+        # Retain only checkpoints with a matching MCP manifest, never arbitrary parts.
+        def owned(item):
+            try:
+                manifest = json.loads(Path(str(item) + ".manifest.json").read_text(encoding="utf-8"))
+                return (manifest.get("schema") == "solidworks-mcp/checkpoint/v1" and
+                        Path(manifest["checkpoint"]["path"]).resolve() == item.resolve())
+            except (OSError, ValueError, KeyError, TypeError):
+                return False
+        checkpoints = sorted((item for item in directory.glob("*.SLDPRT") if owned(item) and item.resolve() != Path(saved["path"]).resolve()),
                              key=lambda item: item.stat().st_mtime,
                              reverse=True)
         removed = []
-        for old in checkpoints[keep_last:]:
+        for old in checkpoints[keep_last - 1:]:
             try:
                 old.unlink()
                 sidecar = Path(str(old) + ".manifest.json")
@@ -256,11 +264,13 @@ class TransactionOperations:
 
     @staticmethod
     def _snapshots_equivalent(left, right):
-        return ({f["name"] for f in left["features"]} ==
-                {f["name"] for f in right["features"]} and
-                {b["name"] for b in left["bodies"]} ==
-                {b["name"] for b in right["bodies"]} and
-                left["solid_body_count"] == right["solid_body_count"])
+        def features(snapshot):
+            return [(f["name"], f.get("type")) for f in snapshot["features"]]
+        def bodies(snapshot):
+            return {b["name"]: (b.get("bbox_m"), b.get("faces")) for b in snapshot["bodies"]}
+        return (features(left) == features(right) and bodies(left) == bodies(right)
+                and left["solid_body_count"] == right["solid_body_count"]
+                and left.get("active_sketch") == right.get("active_sketch"))
 
     def _rollback_transaction(self, doc, before, checkpoint_path):
         after = self._transaction_snapshot(doc)
@@ -333,7 +343,13 @@ class TransactionOperations:
             parts = value.split(".")[1:]
             current = steps
             for part in parts:
-                current = current[int(part)] if isinstance(current, list) else current[part]
+                if isinstance(current, list):
+                    index = int(part)
+                    if not 0 <= index < len(current):
+                        raise ValueError("Step reference index out of range")
+                    current = current[index]
+                else:
+                    current = current[part]
             return current
         if isinstance(value, list):
             return [TransactionOperations._resolve_step_refs(v, steps)
@@ -350,7 +366,7 @@ class TransactionOperations:
             raise ValueError("Unsafe/unknown plan condition")
         if "step_success" in condition:
             index = int(condition["step_success"])
-            if index >= len(steps) or not steps[index].get("success"):
+            if index < 0 or index >= len(steps) or not steps[index].get("success") or steps[index].get("skipped"):
                 return False
         doc, err = self.get_active_doc()
         if err:
@@ -454,9 +470,13 @@ class TransactionOperations:
                 "keep_last_n_checkpoints"]
         logger.info("Transaction id=%s name=%s stage=checkpoint begin mode=%s",
                     tx_id, name, (effective_checkpoint or {}).get("mode"))
-        checkpoint_result = self._create_checkpoint(
-            doc, name, effective_checkpoint, before,
-            {"operations": operations, "invariants": invariants})
+        try:
+            checkpoint_result = self._create_checkpoint(
+                doc, name, effective_checkpoint, before,
+                {"operations": operations, "invariants": invariants})
+        except Exception as exc:
+            self._runtime.active_transaction_id = None
+            return self._error("TRANSACTION_ROLLBACK_FAILED", f"Checkpoint creation failed: {exc}", recoverable=False)
         logger.info(
             "Transaction id=%s name=%s stage=checkpoint complete success=%s path=%s",
             tx_id, name, bool(checkpoint_result.get("success")),
@@ -542,6 +562,11 @@ class TransactionOperations:
                     self._runtime.increment("files_saved")
                     if after["solid_body_count"]:
                         self._runtime.last_saved_body_at = time.time()
+            if save_result is not None and not save_result.get("success"):
+                return self._error("TRANSACTION_SAVE_FAILED", "Model changed but final save failed",
+                    details={"transaction_id": tx_id, "committed": False, "model_changed": True,
+                             "rolled_back": False, "checkpoint": checkpoint_result, "steps": steps,
+                             "save_result": save_result})
             result = self._result(
                 True, f"Transaction '{name}' committed", SwErrors.swSuccess,
                 {"transaction_id": tx_id, "committed": True,
@@ -555,8 +580,8 @@ class TransactionOperations:
             return result
         except Exception as exc:
             after = self._transaction_snapshot(doc)
-            rollback = self._rollback_transaction(
-                doc, before, checkpoint_result.get("path"))
+            rollback = (self._rollback_transaction(doc, before, checkpoint_result.get("path"))
+                        if on_failure == "rollback" else {"rolled_back": False, "document_restored": False})
             return self._error(
                 "COM_MEMBER_MISMATCH", f"Transaction '{name}' crashed: {exc}",
                 com_hresult=getattr(exc, "hresult", None),
@@ -585,6 +610,7 @@ class TransactionOperations:
                          unit: str = None, budget: Dict[str, Any] = None,
                          allow_unsaved_document: bool = False,
                          save_path: str = None) -> Dict:
+        operations = copy.deepcopy(operations)
         if unit:
             for operation in operations or []:
                 operation.setdefault("args", {}).setdefault("unit", unit)
