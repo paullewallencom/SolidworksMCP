@@ -3229,11 +3229,17 @@ class ImageSketchOperations:
             validation_deadline = (
                 commit_started + allowed_commit_sec
                 if math.isfinite(allowed_commit_sec) else None)
-            cad_validation = self._validate_committed_geometry(
-                sketch_name, payload, vector_path, validation,
-                deadline_monotonic=validation_deadline)
+            try:
+                cad_validation = self._validate_committed_geometry(
+                    sketch_name, payload, vector_path, validation,
+                    deadline_monotonic=validation_deadline)
+                if not isinstance(cad_validation, dict):
+                    raise ValueError("Invalid CAD validation result")
+            except Exception as exc:
+                cad_validation = {"pass": False, "error": str(exc),
+                                  "budget_exceeded": isinstance(exc, TimeoutError)}
             data["cad_validation"] = cad_validation
-            if not cad_validation.get("pass"):
+            if cad_validation.get("pass") is not True:
                 restored = False
                 if commit.get("rollback_on_failure", True):
                     restored = self._rollback_named_sketch(sketch_name)
