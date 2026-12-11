@@ -112,10 +112,15 @@ class FeatureOperations:
             Tuple of (success: bool, sketch_name: str, error_msg: str)
         """
         try:
+            active_name = None
             # Step 1: Close active sketch if one is open
             try:
                 active_sketch = doc.SketchManager.ActiveSketch
                 if active_sketch is not None:
+                    active_feature = com_get(active_sketch, "GetFeature", default=None)
+                    active_name = com_get(active_feature, "Name", default=None) if active_feature is not None else None
+                    if not active_name:
+                        return False, "", "Cannot identify active sketch safely"
                     doc.SketchManager.InsertSketch(True)
                     logger.debug("Closed active sketch")
             except:
@@ -129,7 +134,7 @@ class FeatureOperations:
             doc.ClearSelection2(True)
 
             # Step 3: Find the last sketch
-            sketch_name = self._find_last_sketch(doc)
+            sketch_name = active_name or self._find_last_sketch(doc)
             if not sketch_name:
                 return False, "", "No sketch found in feature tree"
 
@@ -576,10 +581,8 @@ class FeatureOperations:
             if err:
                 return err
 
-            doc.ClearSelection2(True)
-
-            return self._result(True, "Use execute_python for edge selection",
-                              SwErrors.swSuccess)
+            return self._result(False, "Edge index selection is not implemented; select an edge explicitly",
+                              SwErrors.swSelectionError)
 
         except Exception as e:
             return self._result(False, f"Error: {e}", SwErrors.swSelectionError)
