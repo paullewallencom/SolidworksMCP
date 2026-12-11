@@ -250,7 +250,8 @@ class MoreFeatureOperations:
                                       append=True, mark=4)
                         or select_by_id2(doc, axis_name, "AXIS",
                                          append=True, mark=4)):
-                    logger.debug(f"axis '{axis_name}' select failed")
+                    doc.ClearSelection2(True)
+                    return self._result(False, f"Could not select axis '{axis_name}'", SwErrors.swSelectionError)
 
             angle_rad = math.radians(angle)
             angle2_rad = math.radians(angle2) if both_directions else 0.0
@@ -848,9 +849,10 @@ class MoreFeatureOperations:
             # Direction 2 (mark 2), optional
             has_dir2 = count2 and count2 > 1 and (direction2_edge_ray
                                                   or direction2_entity)
-            if has_dir2:
-                self._select_direction(doc, direction2_edge_ray,
-                                       direction2_entity, mark=2, unit=unit)
+            if count2 > 1 and (not has_dir2 or not self._select_direction(doc, direction2_edge_ray,
+                                       direction2_entity, mark=2, unit=unit)):
+                doc.ClearSelection2(True)
+                return self._result(False, "Could not select direction 2", SwErrors.swSelectionError)
 
             # Seed features (mark 4)
             if not self._select_features(doc, seed_features, mark=4):
@@ -999,9 +1001,11 @@ class MoreFeatureOperations:
             for geo in ([True, False] if geometry_pattern else [False]):
                 if geo is False and feat is None and geometry_pattern:
                     doc.ClearSelection2(True)
-                    self._select_direction(doc, axis_edge_ray, axis_entity,
+                    if not (self._select_direction(doc, axis_edge_ray, axis_entity,
                                            mark=1, unit=unit, allow_axis=True)
-                    self._select_features(doc, seed_features, mark=4)
+                            and self._select_features(doc, seed_features, mark=4)):
+                        doc.ClearSelection2(True)
+                        return self._result(False, "Could not restore pattern selections", SwErrors.swSelectionError)
                 try:
                     feat = fm.FeatureCircularPattern5(
                         int(count), angle_rad, bool(reverse), "",
@@ -1082,9 +1086,12 @@ class MoreFeatureOperations:
                         return self._result(False,
                             f"Body '{bn}' not found", SwErrors.swSelectionError)
                     try:
-                        body.Select2(True, self._mark_seldata(doc, 1))
+                        selected = bool(body.Select2(True, self._mark_seldata(doc, 1)))
                     except Exception:
-                        pass
+                        selected = False
+                    if not selected:
+                        doc.ClearSelection2(True)
+                        return self._result(False, f"Could not select body '{bn}'", SwErrors.swSelectionError)
             else:
                 if not self._select_features(doc, seed_features or [],
                                              mark=1, append=True):
@@ -1151,21 +1158,23 @@ class MoreFeatureOperations:
 
     def _select_features(self, doc, names, mark, append=True) -> bool:
         """Select feature(s) by name with a given mark."""
-        ok_any = False
+        if not names:
+            return False
         for nm in names:
             feat = self._find_feature(doc, nm)
             if feat is None:
-                continue
+                doc.ClearSelection2(True)
+                return False
             try:
                 sd = self._mark_seldata(doc, mark)
                 if bool(feat.Select2(append, sd)):
-                    ok_any = True
                     continue
             except Exception as e:
                 logger.debug(f"feat.Select2 failed: {e}")
-            if select_by_id2(doc, nm, "BODYFEATURE", append=append, mark=mark):
-                ok_any = True
-        return ok_any
+            if not select_by_id2(doc, nm, "BODYFEATURE", append=append, mark=mark):
+                doc.ClearSelection2(True)
+                return False
+        return True
 
     # ========================================================================
     # Export
@@ -1253,6 +1262,8 @@ class MoreFeatureOperations:
             for pref, value in int_changes.items():
                 saved_ints[pref] = com_get(
                     app, "GetUserPreferenceIntegerValue", pref, default=None)
+                if saved_ints[pref] is None:
+                    return self._result(False, "Cannot read original export preference", SwErrors.swExportError)
                 app.SetUserPreferenceIntegerValue(pref, value)
                 if com_get(app, "GetUserPreferenceIntegerValue", pref,
                            default=None) != value:
@@ -1262,6 +1273,8 @@ class MoreFeatureOperations:
             for pref, value in toggle_changes.items():
                 saved_toggles[pref] = com_get(
                     app, "GetUserPreferenceToggle", pref, default=None)
+                if saved_toggles[pref] is None:
+                    return self._result(False, "Cannot read original export toggle", SwErrors.swExportError)
                 app.SetUserPreferenceToggle(pref, value)
                 if bool(com_get(app, "GetUserPreferenceToggle", pref,
                                 default=None)) != value:
