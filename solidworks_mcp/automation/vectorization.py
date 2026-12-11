@@ -2750,6 +2750,8 @@ class ImageSketchOperations:
                 entities, fit_error = self._fit_loop_hybrid(
                     points_mm, max_error, prefer, max(1, remaining_budget),
                     approximation=loop_approximation)
+                if not math.isfinite(fit_error) or fit_error < 0:
+                    raise ValueError("Silhouette fit error must be finite and nonnegative")
                 loop_entities = []
                 for entity_index, entity in enumerate(entities):
                     entity = dict(entity)
@@ -2813,7 +2815,7 @@ class ImageSketchOperations:
                 "min_iou": float(validation.get("min_iou", 0.985)),
                 "max_hausdorff_mm": float(validation.get("max_hausdorff_mm", 0.3)),
             }
-            passed = (bool(segmentation_quality.get("pass")) and topology_ok and
+            passed = (segmentation_quality.get("pass") is True and topology_ok and
                       complexity["pass"] and
                       metrics["iou"] >= thresholds["min_iou"] and
                       metrics["hausdorff_mm"] <= thresholds["max_hausdorff_mm"] and
