@@ -544,6 +544,13 @@ class AdvancedFeatureOperations:
             if res_data.get("merged_bodies"):
                 attempt["merged_bodies"] = res_data["merged_bodies"]
             attempts.append(attempt)
+            if not res["success"] and (
+                    res_data.get("feature_deleted") is False or
+                    res_data.get("dead_feature_deleted") is False or
+                    res_data.get("scope_feature_rename_rollback_failures")):
+                res.setdefault("data", {})["auto_flags_attempts"] = attempts
+                res["data"]["auto_flags_aborted"] = True
+                return res
             if res["success"]:
                 res.setdefault("data", {})["auto_flags_attempts"] = attempts
                 res["data"]["chosen_flags"] = {"direction_flip": d,
@@ -566,6 +573,21 @@ class AdvancedFeatureOperations:
         doc, err = self.get_active_doc()
         if err:
             return err
+
+        expected_bbox = params.get("expected_bbox")
+        if expected_bbox is not None:
+            try:
+                lo = expected_bbox["min"]
+                hi = expected_bbox["max"]
+                tol = float(expected_bbox.get("tolerance", 0.5))
+                if (len(lo) != 3 or len(hi) != 3 or
+                        not math.isfinite(tol) or tol < 0 or
+                        any(not math.isfinite(float(v)) for v in [*lo, *hi]) or
+                        any(float(a) > float(b) for a, b in zip(lo, hi))):
+                    raise ValueError("invalid bounds or tolerance")
+            except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
+                return self._result(False, "Invalid expected_bbox",
+                                    SwErrors.swInvalidInput)
 
         # Freeze Bar check is mandatory before any feature-creating call
         freeze_info = self.ensure_features_not_frozen(doc)
@@ -815,14 +837,17 @@ class AdvancedFeatureOperations:
                 candidates.append((score, candidate_name, candidate))
             if not candidates:
                 return None, "post_cut_body_not_found"
-            if len(candidates) == 1:
-                return candidates[0][2], None
-            scored = [item for item in candidates if item[0] is not None]
+            # A unique name candidate is not proof of geometric identity.
+            # Require a measurable bounding box and reject ambiguous matches.
+            scored = [item for item in candidates if item[0] is not None
+                      and math.isfinite(item[0])]
             if not scored:
                 return None, "post_cut_body_match_is_ambiguous"
             scored.sort(key=lambda item: item[0])
             if (len(scored) > 1 and
                     abs(scored[0][0] - scored[1][0]) <= 1e-9):
+                return None, "post_cut_body_match_is_ambiguous"
+            if len(scored) != len(candidates):
                 return None, "post_cut_body_match_is_ambiguous"
             return scored[0][2], None
 
@@ -942,6 +967,13 @@ class AdvancedFeatureOperations:
         # Guard: expected_bbox - roll back if the feature landed outside
         # the expected zone (user units; optional per-call tolerance).
         expected_bbox = params.get("expected_bbox")
+        if expected_bbox is not None and not feature_bbox:
+            deleted = self._delete_feature_object(doc, feat, feat_name)
+            return self._result(False,
+                "Expected bounding box could not be verified",
+                SwErrors.swFeatureError,
+                {"feature_name": feat_name, "feature_deleted": deleted,
+                 "expected_bbox": expected_bbox})
         if expected_bbox and feature_bbox:
             tol = float(expected_bbox.get("tolerance", 0.5))
             exp_min = expected_bbox.get("min")
