@@ -1075,6 +1075,8 @@ class ImageSketchOperations:
                     error = self._symmetric_curve_error(
                         segment_points, self._sample_fitted_entity(entity))
                     entity["fit_error_mm"] = error
+            if not math.isfinite(error):
+                raise ValueError("Closed contour fit error must be finite")
             entities.append(entity)
             worst = max(worst, error)
         if len(entities) > max_entities:
@@ -1771,8 +1773,8 @@ class ImageSketchOperations:
             from scipy.interpolate import splprep, splev
             closed = bool(entity.get(
                 "closed", np.linalg.norm(points[0] - points[-1]) <= 1e-12))
-            if closed:
-                points = points[:-1]
+            if closed and np.linalg.norm(points[0] - points[-1]) > 1e-12:
+                points = np.vstack([points, points[0]])
             tck, _ = splprep([points[:, 0], points[:, 1]], s=0,
                              per=closed, k=min(3, len(points) - 1))
             estimated_length = float(np.linalg.norm(
