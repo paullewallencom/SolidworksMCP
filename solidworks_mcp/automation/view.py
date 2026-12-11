@@ -1258,11 +1258,13 @@ class ViewOperations:
             # Orient camera if requested (applies to model AND full-window)
             want_zoom_obj = bool(zoom_to_bodies or zoom_bbox)
             if orientation or view_direction:
-                self.set_view_orientation(
+                oriented = self.set_view_orientation(
                     orientation=orientation or "isometric",
                     view_direction=view_direction,
                     up_direction=up_direction,
                     zoom_to_fit=zoom_to_fit and not want_zoom_obj)
+                if not oriented.get("success"):
+                    return oriented
             elif zoom_to_fit and not want_zoom_obj:
                 try:
                     doc.ViewZoomtofit2()
@@ -1395,11 +1397,13 @@ class ViewOperations:
 
             # Camera first (section plane stays fixed in model space)
             if orientation or view_direction:
-                self.set_view_orientation(
+                oriented = self.set_view_orientation(
                     orientation=orientation or "isometric",
                     view_direction=view_direction,
                     up_direction=up_direction,
                     zoom_to_fit=False)
+                if not oriented.get("success"):
+                    return oriented
 
             section_on = False
             api_error = None
