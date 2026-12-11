@@ -619,7 +619,7 @@ class ParametricSketchOperations:
                 return str(value)
         return None
 
-    def _create_dimension(self, doc, records, request, default_unit):
+    def _create_dimension(self, doc, records, request, default_unit, created_objects=None):
         unit = request.get("unit") or default_unit
         dim_type = str(request.get("type", "distance")).lower()
         value = request.get("value")
@@ -652,6 +652,8 @@ class ParametricSketchOperations:
         display = com_get(doc, method_name, *position, default=None)
         if display is None:
             raise RuntimeError(f"{method_name} returned no dimension")
+        if created_objects is not None:
+            created_objects.append(display)
         dimension = com_get(display, "GetDimension2", 0, default=None)
         if dimension is None:
             raise RuntimeError("Could not obtain IDimension from display dimension")
@@ -690,13 +692,13 @@ class ParametricSketchOperations:
     def _delete_objects(self, doc, objects):
         deleted = 0
         for obj in reversed(objects):
-            doc.ClearSelection2(True)
-            if self._select_com_object(obj, False, doc):
-                try:
+            try:
+                doc.ClearSelection2(True)
+                if self._select_com_object(obj, False, doc):
                     if doc.Extension.DeleteSelection2(0):
                         deleted += 1
-                except Exception:
-                    pass
+            except Exception:
+                pass
         return deleted
 
     def add_dimensions_batch(self, sketch_name: str,
@@ -728,15 +730,16 @@ class ParametricSketchOperations:
                      if suppress_modify_dialog else _NullContext())
             with guard:
                 for request in dimensions or []:
-                    item = self._create_dimension(doc, records, request, unit)
-                    created_objects.append(item["display_object"])
+                    item = self._create_dimension(doc, records, request, unit,
+                                                  created_objects=created_objects)
                     results.append({k: v for k, v in item.items()
                                     if not k.endswith("_object")})
             rebuild_count = 0
             solver_elapsed = 0.0
             if rebuild != "none":
                 solve_start = time.perf_counter()
-                com_get(doc, "EditRebuild3", default=False)
+                if not com_get(doc, "EditRebuild3", default=False):
+                    raise RuntimeError("Dimension batch rebuild failed")
                 solver_elapsed = time.perf_counter() - solve_start
                 rebuild_count = 1
                 self.record_rebuild(solver_elapsed)
