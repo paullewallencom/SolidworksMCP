@@ -494,8 +494,17 @@ def _ink_support(rgb, mask):
     import cv2
     import numpy as np
 
+    count, labels = cv2.connectedComponents(mask.astype(np.uint8), connectivity=8)
+    if count > 2:
+        reports = [_ink_support(rgb, labels == label) for label in range(1, count)]
+        return {key: (sum(item[key] for item in reports) if key == "sample_count"
+                      else max(item[key] for item in reports) if key.startswith("gradient_offset_abs")
+                      else min(item[key] for item in reports))
+                for key in reports[0]}
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
     points = _contour_points(mask)
+    if len(points) < 3:
+        raise RuntimeError("Foreground contour is too small for boundary verification")
     tangent = np.roll(points, -2, axis=0) - np.roll(points, 2, axis=0)
     tangent /= np.maximum(np.linalg.norm(tangent, axis=1, keepdims=True), 1e-6)
     normals = np.column_stack([-tangent[:, 1], tangent[:, 0]])
@@ -537,6 +546,8 @@ def _boundary_metrics(left, right):
     right_edge = _boundary(right)
     left_field = ndimage.distance_transform_edt(np.logical_not(left_edge))
     right_field = ndimage.distance_transform_edt(np.logical_not(right_edge))
+    if not left_edge.any() or not right_edge.any():
+        raise RuntimeError("Boundary comparison requires two nonempty boundaries")
     distances = np.concatenate([left_field[right_edge], right_field[left_edge]])
     intersection = np.logical_and(left, right).sum()
     union = np.logical_or(left, right).sum()
@@ -642,15 +653,17 @@ def vectorize_region(rgb_bgr, alpha_channel, trace: Optional[Dict[str, Any]] = N
             "Region matting supports edge_semantics physical_outer_ink_edge "
             "or matte_alpha")
 
+    alpha_threshold = float(trace.get("alpha_threshold", 0.5))
+    if not 0.05 <= alpha_threshold <= 0.95:
+        raise ValueError("trace.alpha_threshold must be within [0.05, 0.95]")
     rgb = cv2.cvtColor(rgb_bgr, cv2.COLOR_BGR2RGB)
     bundle = _load_models(
         model_config.get("sam_model_id", SAM_MODEL_ID),
         model_config.get("matte_model_id", MATTE_MODEL_ID))
     sam_mask, sam_info = _run_sam(rgb, bundle, trace, prompt_mode="combined")
     alpha, trimap, trimap_radius = _run_matte(rgb, sam_mask, bundle, trace)
-    alpha_threshold = float(trace.get("alpha_threshold", 0.5))
-    if not 0.05 <= alpha_threshold <= 0.95:
-        raise ValueError("trace.alpha_threshold must be within [0.05, 0.95]")
+    if not np.isfinite(alpha).all():
+        raise RuntimeError("Matting returned nonfinite alpha values")
     binary = alpha >= alpha_threshold
     if mode == "outer_silhouette":
         binary = ndimage.binary_fill_holes(binary)
