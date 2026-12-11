@@ -100,13 +100,14 @@ class ParametricSketchOperations:
             feature = com_get(feature, "GetNextFeature", default=None)
         return candidate
 
-    def _rollback_created_sketch(self, created_feature, requested_name):
+    def _rollback_created_sketch(self, created_feature, requested_name, expected_document=None):
         if created_feature is None:
             return False
         actual_name = str(com_get(
             created_feature, "Name", default=requested_name) or requested_name)
         doc, err = self.get_active_doc()
-        if err is not None:
+        if err is not None or (expected_document is not None and
+                    self._document_key(doc) != expected_document):
             return False
         # A failed relation can leave SolidWorks inside the invalid sketch for
         # a few UI ticks. The active sketch feature is not always published
@@ -130,7 +131,8 @@ class ParametricSketchOperations:
                     pass
             time.sleep(0.1)
             doc, err = self.get_active_doc()
-            if err is not None:
+            if err is not None or (expected_document is not None and
+                    self._document_key(doc) != expected_document):
                 return False
         target_name = actual_name
         if self._find_sketch_feature(doc, target_name) is None:
@@ -150,7 +152,8 @@ class ParametricSketchOperations:
         # Never report a successful rollback from an optimistic delete result;
         # verify the feature tree after reacquiring the active document.
         doc, err = self.get_active_doc()
-        restored = bool(err is None and self._find_sketch_feature(
+        restored = bool(err is None and (expected_document is None or
+                        self._document_key(doc) == expected_document) and self._find_sketch_feature(
             doc, target_name) is None)
         if restored:
             self._runtime.increment("rollbacks")
@@ -176,34 +179,35 @@ class ParametricSketchOperations:
 
     def _activate_sketch_feature(self, doc, feature):
         self._last_sketch_activation_orientation = None
-        try:
-            current = doc.SketchManager.ActiveSketch
-            if current is not None:
-                current_feature = com_get(current, "GetFeature", default=None)
-                if current_feature is not None and str(com_get(
-                        current_feature, "Name", default="")) == str(com_get(
-                            feature, "Name", default="")):
-                    orientation = self._auto_normal_to(
-                        doc, zoom_to_fit=True)
-                    self._last_sketch_activation_orientation = orientation
-                    return bool(orientation.get("success"))
-                doc.SketchManager.InsertSketch(True)
-        except Exception:
-            pass
-        doc.ClearSelection2(True)
-        try:
-            selected = bool(feature.Select2(False, 0))
-        except Exception:
-            selected = select_by_id2(doc, str(com_get(
-                feature, "Name", default="")), "SKETCH")
-        if not selected:
+        target = str(com_get(feature, "Name", default="") or "")
+        if not target:
             return False
-        doc.SketchManager.InsertSketch(True)
-        if doc.SketchManager.ActiveSketch is None:
+        try:
+            manager = doc.SketchManager
+            def active_name():
+                active = com_get(manager, "ActiveSketch", default=None)
+                return str(com_get(com_get(active, "GetFeature", default=None),
+                                   "Name", default="") or "")
+            if active_name() != target:
+                if com_get(manager, "ActiveSketch", default=None) is not None:
+                    manager.InsertSketch(True)
+                    if com_get(manager, "ActiveSketch", default=None) is not None:
+                        return False
+                doc.ClearSelection2(True)
+                try:
+                    selected = bool(feature.Select2(False, 0))
+                except Exception:
+                    selected = select_by_id2(doc, target, "SKETCH")
+                if not selected:
+                    return False
+                manager.InsertSketch(True)
+                if active_name() != target:
+                    return False
+            orientation = self._auto_normal_to(doc, zoom_to_fit=True)
+            self._last_sketch_activation_orientation = orientation
+            return bool(orientation.get("success"))
+        except Exception:
             return False
-        orientation = self._auto_normal_to(doc, zoom_to_fit=True)
-        self._last_sketch_activation_orientation = orientation
-        return bool(orientation.get("success"))
 
     def _model_to_sketch_point(self, doc, point):
         if len(point) == 2:
@@ -225,6 +229,8 @@ class ParametricSketchOperations:
         return transform_point(list(data), p3) if data else p3
 
     def _to_sketch_m(self, doc, point, unit):
+        if point is None or len(point) not in (2, 3):
+            raise ValueError("Sketch point must have two or three coordinates")
         point_m = [self._units.to_meters(float(v), unit) for v in point]
         if len(point_m) == 2:
             return point_m[0], point_m[1], 0.0
@@ -383,6 +389,8 @@ class ParametricSketchOperations:
         if entity_type in {"line", "centerline"}:
             start = self._to_sketch_m(doc, entity["start"], unit)
             end = self._to_sketch_m(doc, entity["end"], unit)
+            if start == end:
+                raise ValueError("Line endpoints must be distinct")
             segment = (manager.CreateCenterLine(*start, *end) if construction
                        else manager.CreateLine(*start, *end))
         elif entity_type in {"arc", "arc_center"}:
@@ -1034,6 +1042,7 @@ class ParametricSketchOperations:
                                f"A feature named '{name}' already exists",
                                recommended_actions=[
                                    "Use an idempotency_key or a unique sketch name."])
+        expected_document = self._document_key(doc)
         created_feature = None
         records = {}
         relations_created = []
@@ -1289,14 +1298,14 @@ class ParametricSketchOperations:
         except _SketchValidationError as exc:
             restored = False
             if transaction.get("rollback_on_failure", True) and created_feature is not None:
-                restored = self._rollback_created_sketch(created_feature, name)
+                restored = self._rollback_created_sketch(created_feature, name, expected_document)
             return self._error(exc.code, str(exc),
                                document_restored=restored,
                                details=exc.details)
         except Exception as exc:
             restored = False
             if transaction.get("rollback_on_failure", True) and created_feature is not None:
-                restored = self._rollback_created_sketch(created_feature, name)
+                restored = self._rollback_created_sketch(created_feature, name, expected_document)
             return self._error(
                 "SKETCH_OVERDEFINED", f"Atomic sketch failed: {exc}",
                 document_restored=restored,
