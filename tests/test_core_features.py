@@ -12,6 +12,8 @@ class CoreFeatureTests(unittest.TestCase):
     def setUp(self):
         self.doc = FakeSolidDoc()
         self.sw = FakeSolidAutomation(self.doc)
+        # Exercise real traversal rather than the shared fixture's fixed Sketch1.
+        self.sw._find_last_sketch = FeatureOperations._find_last_sketch.__get__(self.sw)
         self.fm = SimpleNamespace(
             FeatureExtrusion2=Mock(return_value=object()),
             FeatureExtrusion3=Mock(return_value=object()),
