@@ -509,16 +509,18 @@ class ParametricSketchOperations:
         return False
 
     def _resolve_entity_ref(self, records, reference):
-        if reference in {"origin", "sketch_origin"}:
-            return ("origin", None)
         if not isinstance(reference, str):
             return (None, None)
-        entity_id, _, suffix = reference.partition(".")
+        if reference in {"origin", "sketch_origin"}:
+            return ("origin", None)
+        entity_id, separator, suffix = reference.partition(".")
         record = records.get(entity_id)
         if not record:
             return (None, None)
         if suffix in {"start", "end", "center"}:
             return (suffix, record["points"].get(suffix))
+        if separator:
+            return (None, None)
         return ("entity", record["object"])
 
     def _select_reference(self, doc, records, reference, append=False):
@@ -651,7 +653,12 @@ class ParametricSketchOperations:
             value_m = (math.radians(float(value)) if dim_type == "angle" else
                        self._units.to_meters(float(value), unit))
             dimension.SystemValue = value_m
-            actual = float(com_get(dimension, "SystemValue", default=value_m))
+            actual_value = com_get(dimension, "SystemValue", default=None)
+            if actual_value is None:
+                raise RuntimeError("Dimension read-back unavailable")
+            actual = float(actual_value)
+            if not math.isfinite(actual) or not math.isfinite(value_m):
+                raise RuntimeError("Dimension value is nonfinite")
             tolerance = max(1e-10, abs(value_m) * 1e-8)
             if abs(actual - value_m) > tolerance:
                 raise RuntimeError(
