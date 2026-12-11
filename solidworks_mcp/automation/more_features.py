@@ -462,7 +462,7 @@ class MoreFeatureOperations:
             check = self.measure(unit="m") if ok else {}
             got = (check.get("data") or {}).get("distance")
             attempts.append({"reverse": reverse, "distance_to_second": got})
-            if got is not None and abs(got - half) <= max(1e-7, half * 1e-4):
+            if check.get("success") and got is not None and abs(got - half) <= max(1e-7, half * 1e-4):
                 doc.ClearSelection2(True)
                 created["data"]["mode"] = "mid_plane"
                 created["data"]["distance_between_m"] = distance
@@ -471,7 +471,12 @@ class MoreFeatureOperations:
                                       f"each)")
                 return created
             # wrong side: remove it and try the other direction
-            self.delete_feature(new_name)
+            deleted = self.delete_feature(new_name)
+            if not deleted.get("success"):
+                doc.ClearSelection2(True)
+                return self._result(False, "Unverified mid-plane could not be removed",
+                    SwErrors.swFeatureError, {"feature_name": new_name, "attempts": attempts})
+        doc.ClearSelection2(True)
         return self._result(False,
             "Mid-plane could not be verified on either side; nothing kept",
             SwErrors.swFeatureError, {"attempts": attempts})
@@ -589,6 +594,9 @@ class MoreFeatureOperations:
                     nm, ty = spec, "PLANE"
                 if select_by_id2(doc, nm, ty.upper(), append=(sel > 0), mark=0):
                     sel += 1
+                else:
+                    doc.ClearSelection2(True)
+                    return self._result(False, f"Could not select axis entity {spec}", SwErrors.swSelectionError)
             if sel == 0:
                 return self._result(False,
                     "No defining entities selected for the axis",
@@ -599,7 +607,9 @@ class MoreFeatureOperations:
             # InsertAxis2 returns a BOOL, not the feature. Fetch the newest
             # feature and confirm it is the RefAxis.
             try:
-                doc.InsertAxis2(True)
+                inserted = doc.InsertAxis2(True)
+                if not inserted:
+                    return self._result(False, "InsertAxis2 rejected the request", SwErrors.swFeatureError)
                 last = com_get(doc, "FeatureByPositionReverse", 0, default=None)
                 if last is not None and com_get(
                         last, "GetTypeName2", default="") == "RefAxis":
@@ -1251,10 +1261,11 @@ class MoreFeatureOperations:
                 previous_config = com_get(com_get(
                     mgr, "ActiveConfiguration", default=None), "Name",
                     default=None)
+                if previous_config is None:
+                    return self._result(False, "Cannot read original configuration", SwErrors.swExportError)
                 if configuration != previous_config:
                     switched = self.activate_configuration(configuration)
                     if not switched.get("success"):
-                        previous_config = None
                         return switched
                 else:
                     previous_config = None
@@ -1276,8 +1287,8 @@ class MoreFeatureOperations:
                 if saved_toggles[pref] is None:
                     return self._result(False, "Cannot read original export toggle", SwErrors.swExportError)
                 app.SetUserPreferenceToggle(pref, value)
-                if bool(com_get(app, "GetUserPreferenceToggle", pref,
-                                default=None)) != value:
+                actual = com_get(app, "GetUserPreferenceToggle", pref, default=None)
+                if actual is None or bool(actual) != value:
                     return self._result(False,
                         f"Could not apply export toggle {pref}={value}",
                         SwErrors.swExportError)
