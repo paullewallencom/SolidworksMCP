@@ -117,8 +117,9 @@ class ImageSketchOperations:
             "max_total_control_points", "max_control_points_per_spline",
             "simplification_tolerance_mm",
             "entity_complexity_weight")
-        if any(float(resolved[key]) <= 0 for key in numeric_positive):
-            raise ValueError("Approximation lengths, limits, and angles must be > 0")
+        if any(not math.isfinite(float(resolved[key])) or
+               float(resolved[key]) <= 0 for key in numeric_positive):
+            raise ValueError("Approximation lengths, limits, and angles must be finite and > 0")
         if not 0.0 <= float(resolved["smoothing"]) <= 1.0:
             raise ValueError("approximation.smoothing must be within [0, 1]")
         if not 0.05 <= float(
