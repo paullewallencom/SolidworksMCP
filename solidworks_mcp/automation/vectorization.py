@@ -82,7 +82,7 @@ class ImageSketchOperations:
     def _commit_document_restored(sketch_result):
         """Read the verified rollback state from a nested sketch result."""
         error = ((sketch_result or {}).get("data") or {}).get("error") or {}
-        return bool(error.get("document_restored", False))
+        return error.get("document_restored") is True
 
     def _rollback_named_sketch(self, sketch_name):
         """Delete one committed sketch and verify that it left the tree."""
@@ -2843,8 +2843,10 @@ class ImageSketchOperations:
                 if debug.get("save_segmentation_artifacts", True):
                     alpha_path = str(debug_dir / f"{sketch_name}.alpha.png")
                     trimap_path = str(debug_dir / f"{sketch_name}.trimap.png")
-                    cv2.imwrite(alpha_path, np.round(matte * 255).astype(np.uint8))
-                    cv2.imwrite(trimap_path, trimap)
+                    if not cv2.imwrite(alpha_path, np.round(matte * 255).astype(np.uint8)):
+                        raise ValueError("Could not write segmentation alpha artifact")
+                    if not cv2.imwrite(trimap_path, trimap):
+                        raise ValueError("Could not write segmentation trimap artifact")
                     self._runtime.increment("verification_artifacts", 2)
             if debug.get("save_overlay", True):
                 self._save_overlay(rgb, mask, candidate_mask, overlay_path)
