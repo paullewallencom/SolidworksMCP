@@ -155,6 +155,10 @@ class SketchOperations:
             z_m = self._units.to_meters(z, unit)
             unit_str = unit or self._units.default_unit.value
 
+            sketch_manager = doc.SketchManager
+            if sketch_manager.ActiveSketch is not None:
+                return self._result(False, "Exit the active sketch before selecting a face", SwErrors.swSketchError)
+
             # Clear any selection
             doc.ClearSelection2(True)
 
@@ -172,6 +176,8 @@ class SketchOperations:
 
             # Insert sketch on the selected face
             doc.InsertSketch2(True)
+            if sketch_manager.ActiveSketch is None:
+                return self._result(False, "Sketch on face was not started", SwErrors.swSketchError)
 
             # Apply and read back a verified face-on working view.
             orientation = self._auto_normal_to(doc)
@@ -208,7 +214,11 @@ class SketchOperations:
             if err:
                 return err
 
+            if doc.SketchManager.ActiveSketch is None:
+                return self._result(True, "No active sketch", SwErrors.swSuccess)
             doc.InsertSketch2(True)
+            if doc.SketchManager.ActiveSketch is not None:
+                return self._result(False, "Sketch did not close", SwErrors.swSketchError)
 
             return self._result(True, "Exited sketch", SwErrors.swSuccess)
 
@@ -232,6 +242,9 @@ class SketchOperations:
             doc, err = self.get_active_doc()
             if err:
                 return err
+
+            if (x1, y1) == (x2, y2):
+                return self._result(False, "Invalid or degenerate sketch geometry", SwErrors.swInvalidInput)
 
             orientation = self._prepare_sketch_geometry_view(
                 doc, "draw_line")
@@ -283,6 +296,9 @@ class SketchOperations:
             if err:
                 return err
 
+            if not math.isfinite(radius) or radius <= 0:
+                return self._result(False, "Invalid or degenerate sketch geometry", SwErrors.swInvalidInput)
+
             orientation = self._prepare_sketch_geometry_view(
                 doc, "draw_circle")
             if not orientation.get("success"):
@@ -331,6 +347,9 @@ class SketchOperations:
             doc, err = self.get_active_doc()
             if err:
                 return err
+
+            if x1 == x2 or y1 == y2:
+                return self._result(False, "Invalid or degenerate sketch geometry", SwErrors.swInvalidInput)
 
             orientation = self._prepare_sketch_geometry_view(
                 doc, "draw_rectangle")
@@ -386,6 +405,9 @@ class SketchOperations:
             doc, err = self.get_active_doc()
             if err:
                 return err
+
+            if not math.isfinite(radius) or radius <= 0 or (end_angle - start_angle) % 360 == 0:
+                return self._result(False, "Invalid or degenerate sketch geometry", SwErrors.swInvalidInput)
 
             orientation = self._prepare_sketch_geometry_view(
                 doc, "draw_arc")
@@ -451,14 +473,13 @@ class SketchOperations:
             if err:
                 return err
 
+            if not math.isfinite(radius) or radius <= 0 or not isinstance(sides, int) or not 3 <= sides <= 100:
+                return self._result(False, "Invalid or degenerate sketch geometry", SwErrors.swInvalidInput)
+
             orientation = self._prepare_sketch_geometry_view(
                 doc, "draw_polygon")
             if not orientation.get("success"):
                 return orientation
-
-            if sides < 3 or sides > 100:
-                return self._result(False, "Sides must be between 3 and 100",
-                                  SwErrors.swInvalidInput)
 
             # Convert to meters
             cx_m = self._units.to_meters(cx, unit)
@@ -506,6 +527,9 @@ class SketchOperations:
             doc, err = self.get_active_doc()
             if err:
                 return err
+
+            if (x1, y1) == (x2, y2):
+                return self._result(False, "Invalid or degenerate sketch geometry", SwErrors.swInvalidInput)
 
             orientation = self._prepare_sketch_geometry_view(
                 doc, "draw_centerline")
