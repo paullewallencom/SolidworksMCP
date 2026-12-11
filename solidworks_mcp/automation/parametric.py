@@ -622,6 +622,13 @@ class ParametricSketchOperations:
     def _create_dimension(self, doc, records, request, default_unit):
         unit = request.get("unit") or default_unit
         dim_type = str(request.get("type", "distance")).lower()
+        value = request.get("value")
+        value_m = None
+        if value is not None:
+            if not math.isfinite(float(value)):
+                raise ValueError("Dimension value is nonfinite")
+            value_m = (math.radians(float(value)) if dim_type == "angle" else
+                       self._units.to_meters(float(value), unit))
         refs = request.get("entities") or []
         if not refs:
             refs = [request.get("from"), request.get("to")]
@@ -648,10 +655,7 @@ class ParametricSketchOperations:
         dimension = com_get(display, "GetDimension2", 0, default=None)
         if dimension is None:
             raise RuntimeError("Could not obtain IDimension from display dimension")
-        value = request.get("value")
         if value is not None:
-            value_m = (math.radians(float(value)) if dim_type == "angle" else
-                       self._units.to_meters(float(value), unit))
             dimension.SystemValue = value_m
             actual_value = com_get(dimension, "SystemValue", default=None)
             if actual_value is None:
