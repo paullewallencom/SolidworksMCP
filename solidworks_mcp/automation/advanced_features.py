@@ -410,10 +410,18 @@ class AdvancedFeatureOperations:
         Returns (sketch_name, error_result_or_None).
         """
         try:
-            if doc.SketchManager.ActiveSketch is not None:
+            active = doc.SketchManager.ActiveSketch
+            if active is not None:
+                if not sketch_name:
+                    sketch_name = com_get(com_get(active, "GetFeature", default=None),
+                                          "Name", default=None)
                 doc.SketchManager.InsertSketch(True)
-        except Exception:
-            pass
+                if doc.SketchManager.ActiveSketch is not None:
+                    return sketch_name, self._result(False,
+                        "Active sketch did not close", SwErrors.swSketchError)
+        except Exception as e:
+            return sketch_name, self._result(False,
+                f"Could not verify sketch closure: {e}", SwErrors.swSketchError)
 
         try:
             doc.ClearSelection2(True)
