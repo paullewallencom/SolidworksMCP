@@ -125,8 +125,13 @@ class ParametricConstraintTests(unittest.TestCase):
                 self.create({"entities":["L1"],"value":10})
 
     def test_dimension_nonfinite(self):
-        with self.assertRaisesRegex(RuntimeError,"nonfinite"):
-            self.create({"entities":["L1"],"value":float("nan")})
+        self.doc.AddDimension2=Mock(return_value=self.display)
+        for kind in ("distance","angle"):
+            for value in (float("nan"),float("inf"),float("-inf")):
+                with self.subTest(kind=kind,value=value),self.assertRaisesRegex(ValueError,"nonfinite"):
+                    self.create({"type":kind,"entities":["L1"],"value":value})
+        self.doc.AddDimension2.assert_not_called()
+        self.doc.ClearSelection2.assert_not_called()
 
     def test_dimension_selection_failure(self):
         with patch.object(self.sw,"_select_reference",return_value=False):
