@@ -69,6 +69,8 @@ class WorkflowOperations:
             before = self._selection_count(doc)
             doc.ClearSelection2(True)
             after = self._selection_count(doc)
+            if after < 0:
+                return self._result(False, "Cannot verify selection was cleared", SwErrors.swUnknownError)
             if after > 0:
                 return self._result(False,
                     f"Selection was not cleared ({after} object(s) remain)",
@@ -89,6 +91,8 @@ class WorkflowOperations:
                 return err
             mgr = com_get(doc, "SelectionManager", default=None)
             count = self._selection_count(doc)
+            if count < 0:
+                return self._result(False, "Cannot read selection count", SwErrors.swUnknownError)
             items = []
             for index in range(1, max(count, 0) + 1):
                 entry = {"index": index}
@@ -165,7 +169,10 @@ class WorkflowOperations:
                 return self._result(False, "steps must be between 1 and 50",
                     SwErrors.swInvalidInput, {"steps": steps})
             before = self._feature_count(doc)
-            com_get(doc, "EditUndo2", steps, default=None)
+            # Call directly so a COM exception cannot be swallowed by com_get.
+            undo_result = doc.EditUndo2(steps)
+            if undo_result is False:
+                return self._result(False, "Undo rejected", SwErrors.swUnknownError)
             after = self._feature_count(doc)
             return self._result(True, f"Undo x{steps} requested",
                 SwErrors.swSuccess,
@@ -214,7 +221,7 @@ class WorkflowOperations:
         # Re-find: the feature object may be replaced by the operation
         feat = self._find_feature(doc, feature_name) or feat
         now = self._is_suppressed(feat, doc)
-        if now is not None and now != suppress:
+        if now is None or now != suppress:
             return self._result(False,
                 f"Feature '{feature_name}' was not {verb}",
                 SwErrors.swFeatureError,
@@ -272,6 +279,9 @@ class WorkflowOperations:
                     SwErrors.swUnknownError)
             ok = com_get(fm, "EditRollback", codes[position],
                          feature_name or "", default=None)
+            if ok is not True:
+                return self._result(False, "Rollback move was not confirmed", SwErrors.swFeatureError,
+                    {"position": position, "return_value": ok})
             return self._result(True,
                 f"Rollback bar moved ({position}"
                 f"{' ' + feature_name if feature_name else ''})",
@@ -482,12 +492,13 @@ class WorkflowOperations:
             if err:
                 return err
             if entities:
-                doc.ClearSelection2(True)
                 for position, spec in enumerate(entities):
                     if not isinstance(spec, dict) or not spec.get("name"):
                         return self._result(False,
                             f"entities[{position}] needs a 'name'",
                             SwErrors.swInvalidInput)
+                doc.ClearSelection2(True)
+                for position, spec in enumerate(entities):
                     kind = str(spec.get("type", "FACE")).upper()
                     if not select_by_id2(doc, spec["name"], kind,
                                          append=position > 0):
