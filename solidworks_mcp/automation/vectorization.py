@@ -1531,6 +1531,12 @@ class ImageSketchOperations:
         points = np.asarray(points, dtype=float)
         if len(points) < 2:
             return points
+        if not np.isfinite(points).all() or not math.isfinite(step) or step <= 0:
+            raise ValueError("Open path coordinates and sampling step must be finite; step must be positive")
+        lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
+        points = points[np.concatenate([[True], lengths > 0])]
+        if len(points) < 2:
+            return points
         lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
         cumulative = np.concatenate([[0.0], np.cumsum(lengths)])
         count = max(2, int(math.ceil(cumulative[-1] /
@@ -1604,7 +1610,7 @@ class ImageSketchOperations:
             entity, step=max(float(max_error) * 0.2, 0.01))
         error = self._symmetric_curve_error(dense, sampled)
         entity["fit_error_mm"] = error
-        if error > max_error:
+        if not math.isfinite(error) or error > max_error:
             raise ValueError(
                 f"Open spline fit_error_mm={error:.6g} exceeds "
                 f"max_error_mm={max_error:.6g}")
