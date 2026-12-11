@@ -2749,7 +2749,18 @@ class ParametricSketchOperations:
         # MCP server dispatches this section in an isolated worker.
         import numpy as np
         from scipy.spatial import cKDTree
-        step = max(1e-5, float(tolerance.get("sample_step", 0.05)))
+        try:
+            step = float(tolerance.get("sample_step", 0.05))
+            limits = {key: float(tolerance.get(f"{key}_mm", float("inf")))
+                      for key in ("mean", "p95", "max")}
+            if not math.isfinite(step) or step <= 0:
+                raise ValueError("sample_step must be finite and positive")
+            if any(math.isnan(v) or v < 0 for v in limits.values()):
+                raise ValueError("Comparison tolerances must be nonnegative")
+            mm_per_unit = self._units.to_meters(1.0, unit) * 1000.0
+        except (ValueError, TypeError) as exc:
+            return self._error("INVALID_PLAN", str(exc))
+        step = max(1e-5, step)
         ref_points, _ = self._sample_geometry(reference, step)
         cand_points, owners = self._sample_geometry(candidate, step)
         if not ref_points or not cand_points:
@@ -2774,8 +2785,8 @@ class ParametricSketchOperations:
             "hausdorff": float(max(np.max(cand_to_ref), np.max(ref_to_cand))),
             "worst_candidate_entity": owners[worst_index],
         }
-        passed = all(metrics[key] <= float(tolerance.get(
-            f"{key}_mm", float("inf"))) for key in ("mean", "p95", "max"))
+        passed = all(metrics[key] * mm_per_unit <= limits[key]
+                     for key in ("mean", "p95", "max"))
         payload = {"schema": "solidworks-mcp/sketch-comparison/v1",
                    "reference": reference_sketch, "candidate": candidate_sketch,
                    "unit": unit, "metrics": metrics,
