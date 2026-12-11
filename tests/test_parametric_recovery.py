@@ -11,7 +11,8 @@ class ParametricRecoveryTests(unittest.TestCase):
         self.feature=NS(Name="Sketch1")
         self.doc.ClearSelection2=Mock()
         self.doc.Extension.DeleteSelection2=Mock(return_value=True)
-        self.doc.AddDimension2=Mock(return_value=NS(GetDimension2=lambda i:None))
+        self.add_dimension=Mock(return_value=NS(GetDimension2=lambda i:None))
+        self.doc.AddDimension2=lambda *args:self.add_dimension(*args)
 
     def batch(self,requests=None,**kwargs):
         with patch.object(self.sw,"_find_sketch_feature",return_value=self.feature),patch.object(self.sw,"_activate_sketch_feature",return_value=True),patch.object(self.sw,"_dimension_position_model_m",return_value=(0,0,0)),patch.object(self.sw,"_select_com_object",return_value=True),patch("solidworks_mcp.automation.com_utils.detect_modal_dialog",return_value={"modal":False}):
@@ -36,7 +37,7 @@ class ParametricRecoveryTests(unittest.TestCase):
         self.assertFalse(self.batch()["success"])
 
     def test_missing_display(self):
-        self.doc.AddDimension2.return_value=None
+        self.add_dimension.return_value=None
         self.assertFalse(self.batch()["success"])
         self.doc.Extension.DeleteSelection2.assert_not_called()
 
@@ -44,18 +45,18 @@ class ParametricRecoveryTests(unittest.TestCase):
         return NS(GetDimension2=lambda i:NS(SystemValue=0,FullName="D1",DrivenState=2))
 
     def test_second_dimension_failure(self):
-        self.doc.AddDimension2.side_effect=[self.good_display(),NS(GetDimension2=lambda i:None)]
+        self.add_dimension.side_effect=[self.good_display(),NS(GetDimension2=lambda i:None)]
         self.assertFalse(self.batch([{},{}])["success"])
         self.assertEqual(self.doc.Extension.DeleteSelection2.call_count,2)
 
     def test_rebuild_failure(self):
-        self.doc.AddDimension2.return_value=self.good_display()
+        self.add_dimension.return_value=self.good_display()
         self.doc.EditRebuild3=lambda:False
         self.assertFalse(self.batch()["success"])
         self.doc.Extension.DeleteSelection2.assert_called_once()
 
     def test_no_rebuild(self):
-        self.doc.AddDimension2.return_value=self.good_display()
+        self.add_dimension.return_value=self.good_display()
         self.doc.EditRebuild3=Mock(return_value=False)
         self.assertTrue(self.batch(rebuild="none")["success"])
         self.doc.EditRebuild3.assert_not_called()
