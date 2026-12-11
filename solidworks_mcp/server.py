@@ -1985,7 +1985,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 retry.setdefault("data", {})["automatic_recovery"] = {
                     "attempted": True, "attempts": 1,
                     "initial_error": result.get("data", {}).get("error"),
-                    "recovery": recovered.get("data")}
+                    "recovery": {key: value for key, value in
+                                 (recovered.get("data") or {}).items()
+                                 if key != "retry"}}
                 result = enrich_legacy_error(retry)
         if result.get("success") and name in {
                 "save_document", "export_file"}:
