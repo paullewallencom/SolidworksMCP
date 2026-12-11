@@ -3051,17 +3051,24 @@ class ImageSketchOperations:
             return self._error(
                 "IMAGE_LOW_CONFIDENCE", f"Cannot read vector JSON: {exc}",
                 details={"vector_json": vector_path})
+        if not isinstance(payload, dict):
+            return self._error("IMAGE_LOW_CONFIDENCE", "Vector payload must be an object")
         if payload.get("schema") != "solidworks-mcp/image-vector/v1":
             return self._error(
                 "IMAGE_LOW_CONFIDENCE", "Unsupported vector payload schema",
                 details={"schema": payload.get("schema")})
 
-        passed = bool(data.get(
-            "validation_pass", payload.get("validation_pass", False)))
-        confidence = float(data.get(
-            "confidence", payload.get("confidence", 0.0)))
+        passed = (data.get("validation_pass", payload.get("validation_pass", False)) is True)
         mode = commit.get("mode", "commit_if_confident")
-        min_confidence = float(commit.get("min_confidence", 0.9))
+        try:
+            confidence = float(data.get("confidence", payload.get("confidence", 0.0)))
+            min_confidence = float(commit.get("min_confidence", 0.9))
+        except (TypeError, ValueError):
+            return self._error("IMAGE_LOW_CONFIDENCE", "Invalid offline confidence")
+        if (mode not in {"analyze_only", "preview", "commit_if_confident", "force_commit"} or
+                not math.isfinite(confidence) or not 0 <= confidence <= 1 or
+                not math.isfinite(min_confidence) or not 0 <= min_confidence <= 1):
+            return self._error("IMAGE_LOW_CONFIDENCE", "Invalid offline commit policy or confidence")
         if mode in {"analyze_only", "preview"}:
             return analysis_result
         if mode == "commit_if_confident" and (
