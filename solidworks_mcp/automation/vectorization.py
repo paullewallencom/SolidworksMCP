@@ -1627,11 +1627,14 @@ class ImageSketchOperations:
             pixels = math.dist(a, b)
             value = float(calibration.get("distance", calibration.get("value")))
         elif mode in {"mm_per_pixel", "scale"}:
-            return float(calibration.get("value", calibration.get("mm_per_pixel")))
+            scale = float(calibration.get("value", calibration.get("mm_per_pixel")))
+            if not math.isfinite(scale) or scale <= 0:
+                raise ValueError("Calibration scale must be finite and positive")
+            return scale
         else:
             raise ValueError("Calibration mode must be bbox_height, bbox_width, "
                              "two_points, or mm_per_pixel")
-        if pixels <= 0 or value <= 0:
+        if not math.isfinite(pixels) or not math.isfinite(value) or pixels <= 0 or value <= 0:
             raise ValueError("Calibration distance must be positive")
         return value / pixels
 
@@ -2296,6 +2299,8 @@ class ImageSketchOperations:
             rgb, trace=trace, validation=validation, model_config=models)
         reference = line_result.reference
         paths_px = line_result.paths
+        if not paths_px:
+            raise ValueError("Line-art extraction returned no paths")
         self._worker_progress(
             "line_art_topology_complete", paths=len(paths_px),
             confidence=float(line_result.confidence))
@@ -2479,6 +2484,10 @@ class ImageSketchOperations:
             vector_path = None
         mode = commit.get("mode", "commit_if_confident")
         min_confidence = float(commit.get("min_confidence", 0.9))
+        if mode not in {"analyze_only", "preview", "commit_if_confident", "force_commit"}:
+            raise ValueError("Unsupported line-art commit mode")
+        if not math.isfinite(min_confidence) or not 0 <= min_confidence <= 1:
+            raise ValueError("Commit confidence must be within [0, 1]")
         should_commit = mode not in {"analyze_only", "preview"}
         if mode == "commit_if_confident":
             should_commit = passed and confidence >= min_confidence
