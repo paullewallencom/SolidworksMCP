@@ -2253,36 +2253,9 @@ def _list_features_fixed() -> Dict:
 
 def _close_sketch_handler() -> Dict:
     """Close the active sketch if one is open."""
-    try:
-        doc, err = sw_automation.get_active_doc()
-        if err:
-            return err
-
-        had_active = False
-        try:
-            had_active = doc.SketchManager.ActiveSketch is not None
-        except Exception:
-            pass
-
-        if had_active:
-            try:
-                doc.SketchManager.InsertSketch(True)
-            except Exception:
-                try:
-                    doc.InsertSketch2(True)
-                except Exception:
-                    pass
-            return {"success": True, "message": "Sketch closed successfully",
-                    "error_code": 0, "error_name": "swSuccess",
-                    "data": {"had_active_sketch": True, "action": "closed"}}
-        return {"success": True, "message": "No active sketch to close",
-                "error_code": 0, "error_name": "swSuccess",
-                "data": {"had_active_sketch": False, "action": "none"}}
-    except Exception as e:
-        logger.error(f"Close sketch error: {e}\n{traceback.format_exc()}")
-        return {"success": False, "message": f"Error: {e}",
-                "error_code": 999, "error_name": "swUnknownError",
-                "data": {"traceback": traceback.format_exc()}}
+    # Reuse the verified sketch-exit implementation rather than reporting
+    # success after a swallowed COM exception.
+    return sw_automation.exit_sketch()
 
 
 def _get_sketch_status_handler() -> Dict:
