@@ -48,6 +48,8 @@ class ViewOperations:
         values = list(data or [])
         if len(values) < 9:
             raise ValueError("Orientation transform has fewer than 9 values")
+        if not all(math.isfinite(float(v)) for v in values[:9]):
+            raise ValueError("Orientation transform contains nonfinite values")
         right = normalize((values[0], values[3], values[6]))
         up = normalize((values[1], values[4], values[7]))
         toward = normalize((values[2], values[5], values[8]))
@@ -330,7 +332,7 @@ class ViewOperations:
             except Exception as exc:
                 logger.debug("Fit on minimized window failed: %s", exc)
             return {
-                "verified": True, "verification_applicable": False,
+                "verified": bool(methods), "verification_applicable": False,
                 "reason": "window_minimized", "scope": scope,
                 "changed": bool(methods), "methods": methods, "attempts": [],
             }
@@ -482,7 +484,13 @@ class ViewOperations:
                 return err
 
             applied = ""
-            if view_direction:
+            if view_direction is not None:
+                if (len(view_direction) != 3 or
+                        not all(math.isfinite(float(v)) for v in view_direction) or
+                        (up_direction is not None and (len(up_direction) != 3 or
+                         not all(math.isfinite(float(v)) for v in up_direction)))):
+                    return self._result(False, "Invalid camera direction vectors",
+                                        SwErrors.swInvalidInput)
                 data = build_view_orientation_data(view_direction,
                                                    up_direction)
                 view = com_get(doc, "ActiveView", default=None)
@@ -505,6 +513,9 @@ class ViewOperations:
                     pythoncom.VT_ARRAY | pythoncom.VT_R8,
                     [float(v) for v in data])
                 xform = math_util_t.CreateTransform(arr)
+                if xform is None:
+                    return self._result(False, "CreateTransform returned nothing",
+                                        SwErrors.swUnknownError)
                 view.Orientation3 = xform
                 applied = f"custom(view_direction={view_direction})"
             else:
