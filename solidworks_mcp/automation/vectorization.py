@@ -2899,6 +2899,10 @@ class ImageSketchOperations:
                 vector_path = None
             mode = commit.get("mode", "commit_if_confident")
             min_confidence = float(commit.get("min_confidence", 0.9))
+            if mode not in {"analyze_only", "preview", "commit_if_confident", "force_commit"}:
+                raise ValueError("Unsupported image commit mode")
+            if not math.isfinite(min_confidence) or not 0 <= min_confidence <= 1:
+                raise ValueError("Commit confidence must be within [0, 1]")
             should_commit = mode not in {"analyze_only", "preview"}
             if mode == "commit_if_confident":
                 should_commit = passed and confidence >= min_confidence
@@ -3300,7 +3304,14 @@ class ImageSketchOperations:
         remaining = [{**record,
                       "points": np.asarray(record["points"], dtype=float)}
                      for record in records]
-        if not remaining:
+        if not math.isfinite(close_tolerance) or close_tolerance < 0:
+            raise ValueError("Contour tolerance must be finite and nonnegative")
+        if not remaining or any(
+                record["points"].ndim != 2 or
+                record["points"].shape[1] != 2 or
+                len(record["points"]) < 2 or
+                not np.isfinite(record["points"]).all()
+                for record in remaining):
             return [], [], False
         ordered = [remaining.pop(0)]
         while remaining:
