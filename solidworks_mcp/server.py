@@ -493,8 +493,11 @@ def _dispatch_offline_worker(automation, name: str, arguments: dict) -> Dict:
             "CAPABILITY_UNAVAILABLE",
             f"Offline worker does not support '{name}'")
     budget = (arguments or {}).get("budget") or {}
-    timeout = float(budget.get("max_elapsed_sec", 300))
-    if timeout <= 0:
+    try:
+        timeout = float(budget.get("max_elapsed_sec", 300))
+    except (TypeError, ValueError):
+        return automation._error("INVALID_PLAN", "Invalid offline worker time budget")
+    if not (0 < timeout < float("inf")):
         return automation._error(
             "BUDGET_EXCEEDED", "Offline worker time budget is exhausted",
             details={"limit": "max_elapsed_sec", "allowed": timeout})
@@ -531,6 +534,8 @@ def _dispatch_offline_worker(automation, name: str, arguments: dict) -> Dict:
                          "stdout_tail": (exc.stdout or "")[-2000:],
                          "stderr_tail": (exc.stderr or "")[-2000:],
                          "progress_tail": progress_tail()})
+        except OSError as exc:
+            return automation._error("CAPABILITY_UNAVAILABLE", f"Could not start offline worker: {exc}")
         if completed.returncode != 0 or not os.path.isfile(response_path):
             return automation._error(
                 "IMAGE_LOW_CONFIDENCE", "Offline image worker failed",
@@ -538,9 +543,12 @@ def _dispatch_offline_worker(automation, name: str, arguments: dict) -> Dict:
                          "stdout_tail": completed.stdout[-2000:],
                          "stderr_tail": completed.stderr[-2000:],
                          "progress_tail": progress_tail()})
-        with open(response_path, "r", encoding="utf-8") as handle:
-            result = json.load(handle)
-        if not isinstance(result, dict) or "success" not in result:
+        try:
+            with open(response_path, "r", encoding="utf-8") as handle:
+                result = json.load(handle)
+        except (OSError, ValueError) as exc:
+            return automation._error("IMAGE_LOW_CONFIDENCE", f"Invalid offline worker response: {exc}")
+        if not isinstance(result, dict) or not isinstance(result.get("success"), bool):
             return automation._error(
                 "IMAGE_LOW_CONFIDENCE",
                 "Offline vector worker returned an invalid response")
