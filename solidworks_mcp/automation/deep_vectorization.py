@@ -615,13 +615,13 @@ def _quality_gate(sam_info, ink, prompt_consensus, stability, validation):
                                 thresholds["min_prompt_consensus_iou"],
         "prompt_consensus_p95": prompt_consensus["p95_px"] <=
                                 thresholds["max_prompt_consensus_p95_px"],
-        "perturbation_iou": all(
+        "perturbation_iou": bool(stability) and all(
             item["iou"] >= thresholds["min_perturbation_iou"]
             for item in stability.values()),
-        "perturbation_p95": all(
+        "perturbation_p95": bool(stability) and all(
             item["p95_px"] <= thresholds["max_perturbation_p95_px"]
             for item in stability.values()),
-        "perturbation_outliers": all(
+        "perturbation_outliers": bool(stability) and all(
             item["outlier_ratio_gt2px"] <=
             thresholds["max_perturbation_outlier_ratio"]
             for item in stability.values()),
