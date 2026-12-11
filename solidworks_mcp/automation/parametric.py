@@ -1470,6 +1470,13 @@ class ParametricSketchOperations:
         if (degree < 1 or len(control_points) <= degree or
                 len(knots) != len(control_points) + degree + 1):
             return []
+        if (any(len(point) < 2 or not all(math.isfinite(v) for v in point[:2])
+                for point in control_points) or
+                not all(math.isfinite(v) for v in knots) or
+                any(a > b for a, b in zip(knots, knots[1:])) or
+                (weights and (len(weights) != len(control_points) or
+                              any(not math.isfinite(w) or w <= 0 for w in weights)))):
+            return []
         rational = len(weights) == len(control_points)
         if rational:
             homogeneous = [[point[0] * weight, point[1] * weight, weight]
@@ -1579,6 +1586,7 @@ class ParametricSketchOperations:
             parameter_range = [knots[degree], knots[-degree - 1]]
             if (len(knots) != control_count + degree + 1 or
                     not all(math.isfinite(value) for value in knots) or
+                    any(a > b for a, b in zip(knots, knots[1:])) or
                     parameter_range[1] <= parameter_range[0]):
                 raise RuntimeError(
                     "ISketch.GetSplineParams3 returned invalid knot data")
@@ -1612,6 +1620,12 @@ class ParametricSketchOperations:
         rational = len(weights) == len(control_points)
         if weights and not rational:
             raise RuntimeError("Bulk NURBS rational weights are incomplete")
+        if (any(len(point) < 2 or not all(math.isfinite(v) for v in point)
+                for point in control_points) or
+                not all(math.isfinite(v) for v in knots) or
+                any(a > b for a, b in zip(knots, knots[1:])) or
+                any(not math.isfinite(w) or w <= 0 for w in weights)):
+            raise RuntimeError("Bulk NURBS contains invalid controls, knots or weights")
         homogeneous = (
             [[point[0] * weight, point[1] * weight, weight]
              for point, weight in zip(control_points, weights)]
@@ -1620,6 +1634,11 @@ class ParametricSketchOperations:
         parameter_range = nurbs.get("parameter_range") or [
             knots[degree], knots[-degree - 1]]
         parameter_start, parameter_end = map(float, parameter_range[:2])
+        if (not math.isfinite(parameter_start) or not math.isfinite(parameter_end)
+                or not knots[degree] <= parameter_start < parameter_end <= knots[-degree - 1]):
+            raise RuntimeError("Bulk NURBS contains an invalid parameter range")
+        if not math.isfinite(float(chord_tolerance_mm)) or float(chord_tolerance_mm) <= 0:
+            raise RuntimeError("Chord tolerance must be finite and positive")
         tolerance = max(1e-6, float(chord_tolerance_mm))
         max_evaluations = max(64, min(int(max_evaluations), 1000000))
         last_index = len(control_points) - 1
