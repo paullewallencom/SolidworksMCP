@@ -149,6 +149,7 @@ class ExtraDispatchTests(unittest.TestCase):
         header,data=self.invoke("list_bodies",{"recovery":{"auto_recover":True}})
         self.assertIn("[SUCCESS]",header)
         self.assertTrue(data["automatic_recovery"]["attempted"])
+        self.assertNotIn("retry",data["automatic_recovery"]["recovery"])
 
     def test_ignored_argument(self):
         self.sw.list_bodies.return_value={"success":True,"message":"ok"}
@@ -168,7 +169,7 @@ class ExtraDispatchTests(unittest.TestCase):
 
     def test_new_tool_routes(self):
         cases=[("image_to_sketch",{"commit":{"mode":"preview"}},"_dispatch_offline_worker"),
-               ("image_to_sketch",{},"_dispatch_two_phase_vector_commit"),
+               ("image_to_sketch",{"allow_unsaved_document":True},"_dispatch_two_phase_vector_commit"),
                ("compare_sketch_to_reference",{},"_dispatch_two_phase_sketch_comparison"),
                ("compare_body_silhouette_to_image",{},"_dispatch_two_phase_body_comparison"),
                ("compare_sketches",{},"_dispatch_two_phase_sketches_comparison")]
