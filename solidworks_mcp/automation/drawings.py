@@ -736,9 +736,13 @@ class DrawingOperations:
                     "The section line could not be drawn on the sheet",
                     SwErrors.swSketchError)
             try:
-                segment.Select4(False, None)
+                selected = segment.Select4(False, None)
             except Exception as exc:
                 logger.debug(f"section line selection failed: {exc}")
+                selected = False
+            if not selected:
+                return self._result(False, "Could not select section line",
+                    SwErrors.swSelectionError, {"model_changed": True})
 
             drawing = typed(doc, "IDrawingDoc") or doc
             api_error = None
@@ -843,9 +847,13 @@ class DrawingOperations:
                     "The detail circle could not be drawn on the sheet",
                     SwErrors.swSketchError)
             try:
-                circle.Select4(False, None)
+                selected = circle.Select4(False, None)
             except Exception as exc:
                 logger.debug(f"detail circle selection failed: {exc}")
+                selected = False
+            if not selected:
+                return self._result(False, "Could not select detail circle",
+                    SwErrors.swSelectionError, {"model_changed": True})
 
             drawing = typed(doc, "IDrawingDoc") or doc
             api_error = None
