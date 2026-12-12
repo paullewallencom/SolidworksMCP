@@ -8,6 +8,7 @@ mass properties, and forced rebuild.
 """
 
 import logging
+import math
 import traceback
 from typing import Dict, List, Optional
 
@@ -362,7 +363,7 @@ class ConfigPropertiesOperations:
                     f"Dimension '{dimension_name}' not found", SwErrors.swSelectionError)
 
             raw = com_get(dim, "SystemValue", default=None)
-            if raw is None:
+            if raw is None or not math.isfinite(float(raw)):
                 return self._result(False,
                     f"Could not read SystemValue for '{dimension_name}'",
                     SwErrors.swUnknownError)
@@ -414,19 +415,27 @@ class ConfigPropertiesOperations:
             dim_t = typed(dim, "IDimension")
             if dim_t is not None:
                 try:
-                    dim_t.SetSystemValue3(system_value, 1, None)
+                    status = dim_t.SetSystemValue3(system_value, 1, None)
+                    if status is not None and status != 0:
+                        return self._result(False, "Dimension setter rejected the value",
+                            SwErrors.swUnknownError, {"status": status})
                     wrote = True
                 except Exception as exc:
                     logger.debug(f"SetSystemValue3 failed: {exc}")
+                    return self._result(False, "Configuration-specific dimension write failed",
+                        SwErrors.swUnknownError, {"model_changed": None})
             if not wrote:
                 try:
                     dim.SystemValue = system_value
                 except Exception as exc:
                     logger.debug(f"SystemValue assignment failed: {exc}")
-            com_get(doc, "EditRebuild3", default=False)
+                    return self._result(False, "Dimension write failed", SwErrors.swUnknownError)
+            if not com_get(doc, "EditRebuild3", default=False):
+                return self._result(False, "Dimension written but rebuild failed",
+                    SwErrors.swUnknownError, {"model_changed": True})
 
             new_raw = com_get(dim, "SystemValue", default=None)
-            if new_raw is None or abs(float(new_raw) - system_value) > 1e-9:
+            if new_raw is None or not math.isfinite(float(new_raw)) or abs(float(new_raw) - system_value) > 1e-9:
                 return self._result(False,
                     f"Dimension '{dimension_name}' was not changed "
                     f"(requested {system_value} m, read back {new_raw})",
@@ -496,11 +505,15 @@ class ConfigPropertiesOperations:
                 return self._result(False, "EquationMgr unavailable",
                     SwErrors.swUnknownError)
 
-            count_before = int(com_get(eq_mgr, "GetCount", default=0) or 0)
+            count_before = int(eq_mgr.GetCount())
+            if count_before < 0:
+                return self._result(False, "Invalid equation count", SwErrors.swUnknownError)
             new_index = eq_mgr.Add3(count_before, equation, False, 0)
-            com_get(doc, "EditRebuild3", default=False)
+            if not com_get(doc, "EditRebuild3", default=False):
+                return self._result(False, "Equation edit rebuild failed",
+                    SwErrors.swUnknownError, {"model_changed": None})
 
-            count_after = int(com_get(eq_mgr, "GetCount", default=0) or 0)
+            count_after = int(eq_mgr.GetCount())
             if count_after <= count_before:
                 return self._result(False,
                     f"Equation was not added (SolidWorks rejected it or this "
@@ -508,6 +521,10 @@ class ConfigPropertiesOperations:
                     f"assembly): '{equation}'", SwErrors.swUnknownError,
                     {"equation": equation, "add3_return": new_index})
 
+            stored = com_get(eq_mgr, "Equation", count_before, default=None)
+            if count_after != count_before + 1 or stored is None or str(stored).strip() != equation.strip():
+                return self._result(False, "Inserted equation could not be verified",
+                    SwErrors.swUnknownError, {"model_changed": True, "actual": stored})
             return self._result(True, f"Equation added: {equation}",
                 SwErrors.swSuccess, {"index": count_before, "equation": equation})
         except Exception as e:
@@ -530,16 +547,18 @@ class ConfigPropertiesOperations:
                     SwErrors.swUnknownError)
 
             count = int(com_get(eq_mgr, "GetCount", default=0) or 0)
-            if not 0 <= int(index) < count:
+            if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < count:
                 return self._result(False,
                     f"Equation index {index} out of range (0..{count - 1})",
                     SwErrors.swInvalidInput, {"index": index, "count": count})
 
             eq_mgr.Equation = (int(index), equation)
-            com_get(doc, "EditRebuild3", default=False)
+            if not com_get(doc, "EditRebuild3", default=False):
+                return self._result(False, "Equation edit rebuild failed",
+                    SwErrors.swUnknownError, {"model_changed": None})
 
             stored = com_get(eq_mgr, "Equation", int(index), default=None)
-            if stored is not None and                     str(stored).replace(" ", "") != equation.replace(" ", ""):
+            if stored is None or str(stored).strip() != equation.strip():
                 return self._result(False,
                     f"Equation {index} not updated (still '{stored}')",
                     SwErrors.swUnknownError,
@@ -564,16 +583,18 @@ class ConfigPropertiesOperations:
                     SwErrors.swUnknownError)
 
             count = int(com_get(eq_mgr, "GetCount", default=0) or 0)
-            if not 0 <= int(index) < count:
+            if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < count:
                 return self._result(False,
                     f"Equation index {index} out of range (0..{count - 1})",
                     SwErrors.swInvalidInput, {"index": index, "count": count})
 
             eq_mgr.Delete(int(index))
-            com_get(doc, "EditRebuild3", default=False)
+            if not com_get(doc, "EditRebuild3", default=False):
+                return self._result(False, "Equation edit rebuild failed",
+                    SwErrors.swUnknownError, {"model_changed": None})
 
-            after = int(com_get(eq_mgr, "GetCount", default=count) or 0)
-            if after >= count:
+            after = int(eq_mgr.GetCount())
+            if after != count - 1:
                 return self._result(False,
                     f"Equation {index} was not deleted",
                     SwErrors.swUnknownError, {"index": index, "count": count})
