@@ -1880,6 +1880,9 @@ print(json.dumps({"coordinates": list(offset.exterior.coords),
                     os.path.dirname(targets[0]),
                     f"manifest-{int(time.time())}.json")
             if report:
+                reserved = {os.path.normcase(os.path.realpath(p)) for p in [source_path, *targets]}
+                if os.path.normcase(os.path.realpath(manifest_path)) in reserved:
+                    raise ValueError("Manifest target conflicts with source or export target")
                 manifest_plan = {"kind": "manifest", "target": manifest_path}
                 planned_files.append(manifest_plan)
                 active_export = manifest_plan
@@ -2200,7 +2203,10 @@ print(json.dumps({"coordinates": list(offset.exterior.coords),
             scale = min(rw / max(cw, 1e-12), rh / max(ch, 1e-12))
             matrix = [[scale, 0, rx - cx * scale],
                       [0, scale, ry - cy * scale], [0, 0, 1]]
-        matrix = np.asarray(matrix, dtype=float)
+        try:
+            matrix = np.asarray(matrix, dtype=float)
+        except (TypeError, ValueError):
+            return self._error("IMAGE_LOW_CONFIDENCE", "Invalid candidate_to_reference matrix")
         if (matrix.shape != (3, 3) or not np.isfinite(matrix).all() or
                 abs(float(np.linalg.det(matrix))) <= 1e-12):
             return self._error("IMAGE_LOW_CONFIDENCE",
@@ -2209,7 +2215,10 @@ print(json.dumps({"coordinates": list(offset.exterior.coords),
             return self._error(
                 "IMAGE_LOW_CONFIDENCE",
                 "transform.mm_per_pixel is required for metric silhouette tolerances")
-        mm_per_px = float(transform["mm_per_pixel"])
+        try:
+            mm_per_px = float(transform["mm_per_pixel"])
+        except (TypeError, ValueError):
+            return self._error("IMAGE_LOW_CONFIDENCE", "Invalid mm_per_pixel")
         if not math.isfinite(mm_per_px) or mm_per_px <= 0.0:
             return self._error("IMAGE_LOW_CONFIDENCE",
                                "transform.mm_per_pixel must be finite and positive")
@@ -2224,6 +2233,8 @@ print(json.dumps({"coordinates": list(offset.exterior.coords),
                 calibrated_mm_per_px - mm_per_px) / mm_per_px
             allowed_scale_error = float(transform.get(
                 "max_scale_relative_error", 0.02))
+            if not math.isfinite(allowed_scale_error) or allowed_scale_error < 0:
+                return self._error("INVALID_PLAN", "Invalid max_scale_relative_error")
             if (not transform.get("allow_bbox_fit", False) and
                     scale_relative_error > allowed_scale_error):
                 return self._error(
@@ -2281,6 +2292,11 @@ print(json.dumps({"coordinates": list(offset.exterior.coords),
             "min_segmentation_confidence": float(tolerance.get(
                 "min_segmentation_confidence", 0.75)),
         }
+        if (not all(math.isfinite(v) for v in thresholds.values()) or
+                not 0 <= thresholds["min_iou"] <= 1 or
+                not 0 <= thresholds["min_segmentation_confidence"] <= 1 or
+                thresholds["max_hausdorff_mm"] < 0):
+            return self._error("INVALID_PLAN", "Invalid silhouette thresholds")
         passed = bool(
             ref_confidence >= thresholds["min_segmentation_confidence"] and
             cand_confidence >= thresholds["min_segmentation_confidence"] and
