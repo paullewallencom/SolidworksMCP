@@ -1,0 +1,203 @@
+"""Regression coverage for safe connection and base UI boundaries."""
+import unittest
+from types import SimpleNamespace as NS
+from unittest.mock import Mock, patch
+
+from solidworks_mcp.automation.base import SolidWorksAutomation
+from solidworks_mcp.constants import SwErrors
+
+MODULE = "solidworks_mcp.automation.base"
+
+
+class BaseAutomationSafetyTests(unittest.TestCase):
+    def setUp(self):
+        with patch(MODULE + ".set_com_observer"):
+            self.sw = SolidWorksAutomation()
+        self.app = NS(RevisionNumber="34.5.2", ActiveDoc=NS(GetTitle=lambda: "Part"))
+        self.sw._config = NS(exe_path="auto", startup_timeout=2,
+                             connection_retry_interval=0.1)
+
+    def attach(self):
+        self.sw._sw_app = self.app
+        self.sw._connected = True
+
+    def assert_code(self, response, code):
+        self.assertFalse(response["success"])
+        self.assertEqual(response["data"]["error"]["code"], code)
+
+    def test_connection_health_property(self):
+        self.attach()
+        self.assertTrue(self.sw.is_connected)
+        self.assertIs(self.sw.app, self.app)
+
+    def test_stale_connection_is_cleared(self):
+        self.attach()
+        self.app.RevisionNumber = lambda: (_ for _ in ()).throw(RuntimeError("dead"))
+        self.assertFalse(self.sw.is_connected)
+        self.assertIsNone(self.sw.app)
+
+    def test_connect_already_connected_does_not_change_preferences(self):
+        self.attach()
+        self.sw.ensure_features_not_frozen = Mock()
+        result = self.sw.connect()
+        self.assertTrue(result["success"])
+        self.assertTrue(result["data"]["already_connected"])
+        self.sw.ensure_features_not_frozen.assert_not_called()
+
+    def test_connection_attaches_without_freeze_changes(self):
+        self.sw._try_connect_com = Mock(side_effect=lambda: (self.attach() or True))
+        self.sw.ensure_features_not_frozen = Mock()
+        result = self.sw.connect()
+        self.assertTrue(result["success"])
+        self.assertFalse(result["data"]["launched"])
+        self.sw.ensure_features_not_frozen.assert_not_called()
+
+    def test_attachment_failure_does_not_launch_missing_executable(self):
+        self.sw._try_connect_com = Mock(return_value=False)
+        with patch(MODULE + ".find_solidworks", return_value=None), patch(MODULE + ".os.startfile", create=True) as launch:
+            result = self.sw.connect()
+        self.assertEqual(result["error_code"], SwErrors.swSolidWorksNotFound)
+        launch.assert_not_called()
+
+    def test_com_connection_fallback_after_rejection(self):
+        with patch(MODULE + ".pythoncom.CoInitialize"), patch(MODULE + ".win32com.client.GetObject", side_effect=RuntimeError("busy")), patch(MODULE + ".win32com.client.Dispatch", return_value=self.app) as dispatch, patch(MODULE + ".win32com.client.dynamic.Dispatch", side_effect=AttributeError("raw not available")):
+            self.assertTrue(self.sw._try_connect_com())
+        dispatch.assert_called_once()
+        self.assertIs(self.sw.app, self.app)
+
+    def test_all_com_connection_methods_fail_without_partial_attachment(self):
+        with patch(MODULE + ".pythoncom.CoInitialize", side_effect=RuntimeError("COM")):
+            self.assertFalse(self.sw._try_connect_com())
+        self.assertFalse(self.sw._connected)
+        self.assertIsNone(self.sw.app)
+
+    def test_com_none_object_is_not_valid_connection(self):
+        with patch(MODULE + ".pythoncom.CoInitialize"), patch(MODULE + ".win32com.client.GetObject", return_value=None), patch(MODULE + ".win32com.client.Dispatch", return_value=None), patch(MODULE + ".win32com.client.dynamic.Dispatch", return_value=None), patch(MODULE + ".win32com.client.GetActiveObject", return_value=None):
+            self.assertFalse(self.sw._try_connect_com())
+        self.assertIsNone(self.sw.app)
+
+    def test_com_revision_failure_disallows_attachment(self):
+        bad = NS(RevisionNumber=lambda: (_ for _ in ()).throw(RuntimeError("invalid")))
+        with patch(MODULE + ".pythoncom.CoInitialize"), patch(MODULE + ".win32com.client.GetObject", return_value=bad), patch(MODULE + ".win32com.client.Dispatch", return_value=bad), patch(MODULE + ".win32com.client.dynamic.Dispatch", side_effect=AttributeError("raw not available")), patch(MODULE + ".win32com.client.GetActiveObject", return_value=bad):
+            self.assertFalse(self.sw._try_connect_com())
+        self.assertIsNone(self.sw.app)
+
+    def test_launch_retries_and_reports_elapsed_time(self):
+        self.sw._config.exe_path = "C:/SOLIDWORKS.exe"
+        attempts = iter([False, False, True])
+        def attempt():
+            result = next(attempts)
+            if result:
+                self.attach()
+            return result
+        self.sw._try_connect_com = Mock(side_effect=attempt)
+        clock = iter([0, 0, 0.1, 0.1, 0.2])
+        with patch(MODULE + ".os.path.exists", return_value=True), patch(MODULE + ".os.startfile", create=True) as launch, patch(MODULE + ".time.monotonic", side_effect=lambda: next(clock)), patch(MODULE + ".time.sleep") as sleep:
+            result = self.sw.connect()
+        self.assertTrue(result["success"], result)
+        self.assertTrue(result["data"]["launched"])
+        launch.assert_called_once()
+        sleep.assert_called_once()
+
+    def test_invalid_retry_interval_does_not_launch(self):
+        self.sw._config.exe_path = "C:/SOLIDWORKS.exe"
+        self.sw._config.connection_retry_interval = 0
+        self.sw._try_connect_com = Mock(return_value=False)
+        with patch(MODULE + ".os.path.exists", return_value=True), patch(MODULE + ".os.startfile", create=True) as launch:
+            result = self.sw.connect()
+        self.assertFalse(result["success"])
+        launch.assert_not_called()
+
+    def test_get_active_doc_returns_no_document(self):
+        self.attach()
+        self.app.ActiveDoc = None
+        doc, error = self.sw.get_active_doc()
+        self.assertIsNone(doc)
+        self.assertEqual(error["error_code"], SwErrors.swNoActiveDocument)
+
+    def test_get_active_doc_accepts_callable_wrapper(self):
+        self.attach()
+        self.app.ActiveDoc = lambda: "Part"
+        self.assertEqual(self.sw.get_active_doc(), ("Part", None))
+
+    def test_get_active_doc_handles_com_failure(self):
+        self.attach()
+        self.app.ActiveDoc = lambda: (_ for _ in ()).throw(RuntimeError("COM"))
+        doc, error = self.sw.get_active_doc()
+        self.assertIsNone(doc)
+        self.assertEqual(error["error_code"], SwErrors.swConnectionError)
+
+    def test_get_active_doc_preserves_connection_error(self):
+        self.sw.connect = Mock(return_value=self.sw._result(False, "failed", SwErrors.swConnectionError))
+        self.assertEqual(self.sw.get_active_doc()[1]["message"], "failed")
+
+    def test_non_mutating_preflight_skips_modal_scan(self):
+        with patch(MODULE + ".detect_modal_dialog", side_effect=AssertionError("scanned")):
+            self.assertIsNone(self.sw.ui_preflight("inspect"))
+
+    def test_ui_preflight_ready(self):
+        with patch(MODULE + ".detect_modal_dialog", return_value={"state": "UI_READY", "modal": False}):
+            self.assertIsNone(self.sw.ui_preflight("extrude", mutating=True))
+
+    def test_ui_preflight_modal(self):
+        with patch(MODULE + ".detect_modal_dialog", return_value={"state": "UI_BLOCKED", "modal": True}):
+            self.assert_code(self.sw.ui_preflight("extrude", mutating=True), "MODAL_DIALOG_BLOCKING")
+
+    def test_ui_preflight_unknown_state(self):
+        with patch(MODULE + ".detect_modal_dialog", return_value={"state": "UI_UNKNOWN", "modal": False}):
+            self.assert_code(self.sw.ui_preflight("extrude", mutating=True), "UI_STATE_UNKNOWN")
+
+    def test_ui_preflight_missing_state_fails_closed(self):
+        with patch(MODULE + ".detect_modal_dialog", return_value={"modal": False}):
+            self.assert_code(self.sw.ui_preflight("extrude", mutating=True), "UI_STATE_UNKNOWN")
+
+    def test_ui_preflight_exception_fails_closed(self):
+        with patch(MODULE + ".detect_modal_dialog", side_effect=OSError("Win32")):
+            self.assert_code(self.sw.ui_preflight("extrude", mutating=True), "UI_STATE_UNKNOWN")
+
+    def test_ui_preflight_invalid_scan_fails_closed(self):
+        with patch(MODULE + ".detect_modal_dialog", return_value=None):
+            self.assert_code(self.sw.ui_preflight("extrude", mutating=True), "UI_STATE_UNKNOWN")
+
+    def test_ui_postflight_ready_keeps_result(self):
+        result = {"success": True}
+        with patch(MODULE + ".detect_modal_dialog", return_value={"state": "UI_READY", "modal": False}):
+            self.assertIs(self.sw.ui_postflight("extrude", result, mutating=True), result)
+
+    def test_ui_postflight_exception_preserves_partial_result(self):
+        result = {"success": True, "data": {"feature": "Boss"}}
+        with patch(MODULE + ".detect_modal_dialog", side_effect=RuntimeError("scan")):
+            error = self.sw.ui_postflight("extrude", result, mutating=True)
+        self.assert_code(error, "UI_STATE_UNKNOWN")
+        self.assertEqual(error["data"]["error"]["details"]["partial_result"], result)
+
+    def test_ui_postflight_non_mutating_skips_scan(self):
+        result = {"success": True}
+        with patch(MODULE + ".detect_modal_dialog", side_effect=AssertionError("scanned")):
+            self.assertIs(self.sw.ui_postflight("inspect", result), result)
+
+    def test_disconnect_does_not_close_application(self):
+        self.attach()
+        self.sw.restore_session_preferences = Mock()
+        self.assertTrue(self.sw.disconnect()["success"])
+        self.sw.restore_session_preferences.assert_called_once()
+        self.assertIsNone(self.sw.app)
+
+    def test_restore_session_preference_verified(self):
+        values = {"current": False}
+        self.sw._sw_app = NS(
+            SetUserPreferenceToggle=lambda key, value: values.update(current=value),
+            GetUserPreferenceToggle=lambda key: values["current"])
+        self.sw._runtime.session_preferences["swInputDimValOnCreate"] = True
+        with patch(MODULE + ".resolve_solidworks_constant", return_value=3):
+            self.sw.restore_session_preferences()
+        self.assertTrue(values["current"])
+        self.assertNotIn("swInputDimValOnCreate", self.sw._runtime.session_preferences)
+
+    def test_restore_session_preference_failure_retains_retry_state(self):
+        self.sw._sw_app = NS(SetUserPreferenceToggle=lambda *args: False,
+                             GetUserPreferenceToggle=lambda key: False)
+        self.sw._runtime.session_preferences["swInputDimValOnCreate"] = True
+        with patch(MODULE + ".resolve_solidworks_constant", return_value=3):
+            self.sw.restore_session_preferences()
+        self.assertIn("swInputDimValOnCreate", self.sw._runtime.session_preferences)
