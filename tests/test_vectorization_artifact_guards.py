@@ -29,7 +29,8 @@ class VectorizationArtifactGuards(unittest.TestCase):
         quality=dict(quality or {"backend":"sam2_vitmatte","pass":True,
             "alpha":self.mask.astype(float)/255,"trimap":self.mask.copy()})
         result=SimpleNamespace(mask=self.mask,topology_field=self.mask,
-            topology_level=.5,confidence=1.,diagnostics=[],quality=quality)
+            topology_level=(.5 / 255 if self.mask.max() <= 1 else .5),
+            confidence=1.,diagnostics=[],quality=quality)
         options={"trace":{"backend":"deep","mode":"all_region_boundaries"},
             "contour_selection":{"roi_px":[0,0,100,100],"min_area_px":10},
             "calibration":{"mode":"mm_per_pixel","value":.1},
@@ -87,8 +88,9 @@ class VectorizationArtifactGuards(unittest.TestCase):
         self.mask=self.mask//255
         result,_=self.analyze(quality={"backend":"deep","pass":True})
         raster=Path(self.path).with_name("Sketch1.reference-mask.png")
-        self.assertTrue(raster.is_file())
-        self.assertEqual(np.asarray(Image.open(raster)).max(),255)
+        self.assertTrue(raster.is_file(), result)
+        with Image.open(raster) as image:
+            self.assertEqual(np.asarray(image).max(),255)
 
     def test_force_commit_without_acknowledgment(self):
         with patch.object(self.sw,"create_parametric_sketch") as create:
