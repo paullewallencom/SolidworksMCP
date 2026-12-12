@@ -194,6 +194,58 @@ class BaseAutomationSafetyTests(unittest.TestCase):
         self.assertTrue(values["current"])
         self.assertNotIn("swInputDimValOnCreate", self.sw._runtime.session_preferences)
 
+    def test_ui_postflight_missing_state_preserves_partial_result(self):
+        result = {"success": False, "data": {"partial": True}}
+        with patch(MODULE + ".detect_modal_dialog", return_value={"modal": False}):
+            error = self.sw.ui_postflight("extrude", result, mutating=True)
+        self.assert_code(error, "UI_STATE_UNKNOWN")
+        self.assertEqual(error["data"]["error"]["details"]["partial_result"], result)
+
+    def test_ui_postflight_modal_reports_blocked_without_screenshot(self):
+        result = {"success": True}
+        self.sw.take_screenshot = Mock(side_effect=OSError("unavailable"))
+        with patch(MODULE + ".detect_modal_dialog", return_value={
+                "state": "UI_BLOCKED_KNOWN_DIALOG", "modal": True}):
+            error = self.sw.ui_postflight("extrude", result, mutating=True)
+        self.assert_code(error, "MODAL_DIALOG_BLOCKING")
+        self.assertEqual(error["data"]["error"]["details"]["partial_result"], result)
+
+    def test_document_snapshot_handles_missing_active_doc(self):
+        self.sw._sw_app = NS(ActiveDoc=None)
+        self.assertEqual(self.sw._document_snapshot(),
+                         {"document": None, "feature_count": 0,
+                          "solid_body_count": 0})
+
+    def test_document_snapshot_counts_available_geometry(self):
+        doc = NS(GetTitle=lambda: "Part1", GetPathName=lambda: "C:/Part1",
+                 GetFeatureCount=lambda: 3, GetBodies2=lambda *args: [1, 2],
+                 SketchManager=NS(ActiveSketch=NS(
+                     GetFeature=lambda: NS(Name="Sketch1"))))
+        snapshot = self.sw._document_snapshot(doc)
+        self.assertEqual(snapshot["feature_count"], 3)
+        self.assertEqual(snapshot["solid_body_count"], 2)
+        self.assertEqual(snapshot["active_sketch"], "Sketch1")
+
+    def test_document_snapshot_is_best_effort_for_com_failures(self):
+        def broken(*args):
+            raise RuntimeError("COM")
+        doc = NS(GetTitle=lambda: "Part1", GetPathName=lambda: "",
+                 GetFeatureCount=broken, GetBodies2=broken,
+                 SketchManager=NS(ActiveSketch=None))
+        snapshot = self.sw._document_snapshot(doc)
+        self.assertEqual(snapshot["feature_count"], 0)
+        self.assertEqual(snapshot["solid_body_count"], 0)
+
+    def test_result_helper_preserves_error_enum_and_data(self):
+        response = self.sw._result(False, "Not found", SwErrors.swNoActiveDocument,
+                                   {"reason": "empty"})
+        self.assertEqual(response["error_code"], int(SwErrors.swNoActiveDocument))
+        self.assertEqual(response["data"], {"reason": "empty"})
+
+    def test_disconnect_idempotent(self):
+        self.assertTrue(self.sw.disconnect()["success"])
+        self.assertFalse(self.sw.is_connected)
+
     def test_restore_session_preference_failure_retains_retry_state(self):
         self.sw._sw_app = NS(SetUserPreferenceToggle=lambda *args: False,
                              GetUserPreferenceToggle=lambda key: False)
