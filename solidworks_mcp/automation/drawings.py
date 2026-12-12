@@ -19,6 +19,7 @@ the return value.
 """
 
 import logging
+import math
 import os
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
@@ -284,6 +285,25 @@ class DrawingOperations:
     # Documents and sheets
     # ========================================================================
 
+    def _sheet_parameters(self, key, width, height, numerator, denominator, unit):
+        """Validate and convert sheet inputs before creating or editing a document."""
+        if key == "custom" and (width is None or height is None):
+            raise ValueError("A custom paper size needs width and height")
+        try:
+            width_m = self._units.to_meters(float(width), unit) if width is not None else 0.0
+            height_m = self._units.to_meters(float(height), unit) if height is not None else 0.0
+            numerator, denominator = float(numerator), float(denominator)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Sheet dimensions and scale must be numeric") from exc
+        if not all(math.isfinite(v) for v in (width_m, height_m, numerator, denominator)):
+            raise ValueError("Sheet dimensions and scale must be finite")
+        if width_m < 0 or height_m < 0 or (key == "custom" and
+                                          (width_m == 0 or height_m == 0)):
+            raise ValueError("Custom sheet dimensions must be positive; other dimensions cannot be negative")
+        if numerator <= 0 or denominator <= 0:
+            raise ValueError("Sheet scale numerator and denominator must be positive")
+        return width_m, height_m, numerator, denominator
+
     def create_new_drawing(self, paper_size: str = "a3",
                            width: float = None, height: float = None,
                            scale_numerator: float = 1.0,
@@ -314,19 +334,15 @@ class DrawingOperations:
                     f"Unknown paper_size '{paper_size}'. "
                     f"Supported: {sorted(PAPER_SIZES)}",
                     SwErrors.swInvalidInput)
-            if key == "custom" and (width is None or height is None):
-                return self._result(False,
-                    "A custom paper size needs width and height",
-                    SwErrors.swInvalidInput)
+            try:
+                width_m, height_m, numerator, denominator = self._sheet_parameters(
+                    key, width, height, scale_numerator, scale_denominator, unit)
+            except ValueError as exc:
+                return self._result(False, str(exc), SwErrors.swInvalidInput)
 
             doc, template_info = self._create_from_template("drawing")
             if doc is None:
                 return template_info
-
-            width_m = (self._units.to_meters(float(width), unit)
-                       if width is not None else 0.0)
-            height_m = (self._units.to_meters(float(height), unit)
-                        if height is not None else 0.0)
 
             sheet_applied = False
             drawing = typed(doc, "IDrawingDoc") or doc
@@ -337,7 +353,7 @@ class DrawingOperations:
                     sheet_name,
                     PAPER_SIZES[key],
                     DWG_TEMPLATE_CUSTOM if sheet_format else DWG_TEMPLATE_NONE,
-                    float(scale_numerator), float(scale_denominator),
+                    numerator, denominator,
                     bool(first_angle),
                     sheet_format or "",
                     width_m, height_m, "", True))
@@ -350,7 +366,7 @@ class DrawingOperations:
                 {"name": title, "type": "Drawing", "paper_size": key,
                  "sheet_setup_applied": sheet_applied,
                  "first_angle": bool(first_angle),
-                 "scale": [float(scale_numerator), float(scale_denominator)],
+                 "scale": [numerator, denominator],
                  **(template_info or {})})
         except Exception as e:
             logger.error(f"create_new_drawing error: {e}\n{traceback.format_exc()}")
@@ -428,18 +444,19 @@ class DrawingOperations:
                     f"Supported: {sorted(PAPER_SIZES)}",
                     SwErrors.swInvalidInput)
 
-            before = list(com_get(doc, "GetSheetNames", default=[]) or [])
-            width_m = (self._units.to_meters(float(width), unit)
-                       if width is not None else 0.0)
-            height_m = (self._units.to_meters(float(height), unit)
-                        if height is not None else 0.0)
+            try:
+                width_m, height_m, numerator, denominator = self._sheet_parameters(
+                    key, width, height, scale_numerator, scale_denominator, unit)
+            except ValueError as exc:
+                return self._result(False, str(exc), SwErrors.swInvalidInput)
 
+            before = list(com_get(doc, "GetSheetNames", default=[]) or [])
             drawing = typed(doc, "IDrawingDoc") or doc
             try:
                 drawing.NewSheet4(
                     name or "", PAPER_SIZES[key],
                     DWG_TEMPLATE_CUSTOM if sheet_format else DWG_TEMPLATE_NONE,
-                    float(scale_numerator), float(scale_denominator),
+                    numerator, denominator,
                     bool(first_angle), sheet_format or "",
                     width_m, height_m, "", 0.0, 0.0, 0.0, 0.0, 0, 0)
             except Exception as exc:
@@ -1489,3 +1506,4 @@ class DrawingOperations:
             logger.error(f"list_drawing_annotations error: {e}\n"
                          f"{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
+
