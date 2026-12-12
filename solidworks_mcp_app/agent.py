@@ -183,6 +183,7 @@ class ChatAgent:
                 yield {"type": "error",
                        "message": f"{type(exc).__name__}: {exc}"}
             finally:
+                self.gate.cancel_all(approved=False)
                 await client.close()
 
     async def _loop(self, client: AsyncAnthropic, settings,
@@ -312,8 +313,8 @@ class ChatAgent:
         # interface. Registering it afterwards leaves a window in which an
         # answer arrives for a call the gate does not know about yet, and the
         # turn then waits for a decision that has already been made.
-        pending = self.gate.request(block.id, name, arguments) if needs and not self._cancelled \
-            else None
+        pending = (self.gate.request(block.id, name, arguments)
+                   if needs and not self._cancelled else None)
 
         yield ({"type": "tool_call", "id": block.id, "name": name,
                 "input": arguments, "risk": risk_level(name, arguments),

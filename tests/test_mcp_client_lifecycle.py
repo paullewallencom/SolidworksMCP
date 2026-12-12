@@ -296,3 +296,11 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.client._queue.put_nowait(("read", {}, future, 1))
         self.client._drain("closed")
         self.assertTrue(future.cancelled())
+
+    async def test_unknown_content_is_ignored(self):
+        outcome = self.client._to_outcome("read", NS(content=[
+            NS(type="resource", resource="ignored"),
+            NS(type="text", text="actual result")]))
+        self.assertEqual(outcome.text, "actual result")
+        self.assertTrue(outcome.ok)
+        self.assertEqual(outcome.images, [])
