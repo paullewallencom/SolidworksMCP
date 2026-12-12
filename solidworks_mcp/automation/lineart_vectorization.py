@@ -380,11 +380,10 @@ def _graph_paths(skeleton, min_length_px, max_paths):
             previous = None
             current = endpoint
             while True:
-                options = [item for item in adjacency[current]
-                           if item != previous]
-                if not options:
-                    break
-                following = options[0]
+                # The starting endpoint has degree one; subsequent
+                # vertices have degree two and exactly one forward edge.
+                following = next(item for item in adjacency[current]
+                                 if item != previous)
                 path.append(following)
                 previous, current = current, following
                 if len(adjacency[current]) != 2:
@@ -414,11 +413,10 @@ def _graph_paths(skeleton, min_length_px, max_paths):
         previous, current = start, first
         visited.add(edge_key(previous, current))
         while current not in nodes:
-            options = [item for item in adjacency[current]
-                       if item != previous and edge_key(current, item) not in visited]
-            if not options:
-                break
-            following = options[0]
+            # A degree-two vertex has one edge other than the incoming
+            # edge. A previously traced chain cannot share its interior.
+            following = next(item for item in adjacency[current]
+                             if item != previous)
             visited.add(edge_key(current, following))
             path.append(following)
             previous, current = current, following
