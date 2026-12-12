@@ -205,8 +205,12 @@ def select_by_ray(doc, origin_m, direction, sel_type=2, radius_m=1e-5,
         append: Append to current selection
         mark: Selection mark (e.g. 1 = end-condition reference face)
     """
-    dx, dy, dz = normalize(direction)
     try:
+        dx, dy, dz = normalize(direction)
+        if len(origin_m) != 3 or not all(math.isfinite(float(v)) for v in origin_m):
+            return False
+        if not math.isfinite(radius_m) or radius_m <= 0:
+            return False
         return bool(doc.Extension.SelectByRay(
             origin_m[0], origin_m[1], origin_m[2],
             dx, dy, dz, radius_m, int(sel_type), append, int(mark), 0))
@@ -221,8 +225,10 @@ def create_select_data(doc, mark=0):
     if sel_data is not None:
         try:
             sel_data.Mark = int(mark)
+            if int(sel_data.Mark) != int(mark):
+                return None
         except Exception:
-            pass
+            return None
     return sel_data
 
 
@@ -817,8 +823,10 @@ class ComAdapter:
 def normalize(vec):
     """Normalize a 3-vector. Raises ValueError on zero length."""
     x, y, z = float(vec[0]), float(vec[1]), float(vec[2])
-    n = math.sqrt(x * x + y * y + z * z)
-    if n < 1e-12:
+    if len(vec) != 3 or not all(math.isfinite(v) for v in (x, y, z)):
+        raise ValueError("Expected a finite 3-vector")
+    n = math.hypot(x, y, z)
+    if not math.isfinite(n) or n < 1e-12:
         raise ValueError("Zero-length direction vector")
     return (x / n, y / n, z / n)
 
