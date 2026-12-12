@@ -744,7 +744,10 @@ def resolve_known_dialog(dialog, allowed=None, expected_text=None):
         return {"resolved": False, "reason": "not_allowed"}
     haystack = (f"{dialog.get('title', '')}\n{dialog.get('text', '')}\n"
                 f"{dialog.get('context_text', '')}")
-    if not expected_text or str(expected_text).lower() not in haystack.lower():
+    import re
+    token = str(expected_text or "").strip()
+    if not token or not re.search(r"(?<![\w@])" + re.escape(token) +
+                                  r"(?![\w@])", haystack, re.I):
         return {"resolved": False, "reason": "identity_mismatch"}
     try:
         import win32api
@@ -752,7 +755,8 @@ def resolve_known_dialog(dialog, allowed=None, expected_text=None):
         for control in dialog.get("controls", []):
             if (control.get("class", "").lower() == "button" and
                     control.get("text", "").strip().lower() in
-                    {"ok", "accept", "apply"}):
+                    {"ok", "accept", "apply"} and
+                    control.get("enabled", True) and control.get("visible", True)):
                 win32api.PostMessage(int(control["hwnd"]),
                                      win32con.BM_CLICK, 0, 0)
                 return {"resolved": True, "button": control.get("text")}
