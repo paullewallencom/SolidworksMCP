@@ -1,8 +1,8 @@
 # Engineering backlog and release gates
 
-Baseline: Batch 60, Windows Python 3.11, 3,100 passing tests, 96.65% combined coverage. Mock coverage is not proof of live CAD safety.
+Baseline: Batch 106, Windows Python 3.11, 3,449 passing tests in 44.709 s; 17,344 statements and 6,450 branches covered, zero missing or partial, 100.00% combined. Mock coverage is not proof of live CAD safety.
 
-All items below remain open unless explicitly marked partial. Close only with a linked implementation commit, regression evidence, and live Windows/SOLIDWORKS evidence where applicable. Update this register in subsequent batches.
+All items below remain open unless explicitly marked partial or closed. Close only with a linked implementation commit, regression evidence, and live Windows/SOLIDWORKS evidence where applicable. Update this register in subsequent batches.
 
 | ID | Priority | Concern / affected area | Acceptance evidence |
 |---|---|---|---|
@@ -26,8 +26,8 @@ All items below remain open unless explicitly marked partial. Close only with a 
 | NUM-002 | Medium | NumPy determinant warning | Reproduce and correct nonfinite matrix handling |
 | PERF-001 | High | COM round trips | Reproducible before/after benchmarks |
 | PERF-002 | High | Checkpoint overhead | Risk-based protection benchmarked on large assemblies |
-| TEST-001 | High | Statement coverage | Zero uncovered statements, no artificial exclusions |
-| TEST-002 | High | Branch coverage | Zero partial branches, no artificial exclusions |
+| TEST-001 | High | Statement coverage (closed: Batch 106) | Zero uncovered statements, no artificial exclusions |
+| TEST-002 | High | Branch coverage (closed: Batch 106) | Zero partial branches, no artificial exclusions |
 | TEST-003 | Critical | Live SOLIDWORKS integration | Parts, assemblies, drawings, configurations and references |
 | TEST-004 | High | Fault injection | Crash, timeout, disconnect, modal dialog, failed rollback |
 | TEST-005 | High | Large assembly stress | Time, memory, responsiveness and recovery verified |
@@ -67,3 +67,44 @@ Batch 62.1 verified 3,117 tests, 96.77% combined coverage. Added session generat
 ## Batch 64 (pending Windows verification)
 
 Batch 63 verified 3,122 tests and 96.79% coverage. Permission callbacks now recheck session generation after suspension and avoid retiring approvals in a newer generation. Added seven lifecycle regressions. Asynchronous disconnect completion, duplicate approval IDs within a generation and live CAD recovery remain open.
+
+## Batch 107 — coverage milestone and consolidated remediation register
+
+Windows verified Batch 106 at commit 3170e87fae8d0b8c30bad87eda817fad03b640a7 (endpoint simplification 45733b022c0de21b8a9205e4b941befecd41f42e). TEST-001 and TEST-002 are closed for this baseline only; maintain coverage on subsequent changes. Both NumPy warnings remain open. The following register consolidates findings from Batches 65–106; these are audit findings or suspected risks requiring reproduction, not claims of live CAD failures. Existing parent gates remain open.
+
+| ID | Priority | Finding and acceptance criteria |
+|---|---|---|
+| SAFE-012 | Critical | Checkpoint save validation improved in Batch 88 (6386df2b9c0461f156608bb5cef39e8dc94e2cc5); reject false status, errors and empty files. Still verify checkpoint hash, reopenability, original identity, legacy SaveAs3 copy semantics and side effects before retry. |
+| SAFE-013 | Critical | Snapshot and rollback: suppressed COM failures, bounded feature traversal, coarse bounding-box/face comparisons, ignored rebuild result, original closed before checkpoint reopen, copy identity substituted. Require complete snapshot, verified rebuild and original identity; retain dirty state and checkpoint on uncertainty. |
+| SAFE-014 | Critical | Assembly insertion fallback may duplicate component after partial AddComponent5 failure; verify path, configuration, placement and identity before success or fallback. |
+| SAFE-015 | Critical | Dependency enumeration can return empty on COM failure; distinguish unavailable, incomplete and genuinely empty dependencies; verify direct versus transitive edges before assembly recovery. |
+| SAFE-016 | Critical | Export rollback may silently lose original backup; verify original hashes, detect missing backup, journal multi-file commits, retain unresolved artifacts, report recovery-required rather than rolled back. Test crash at every commit stage. |
+| SAFE-017 | High | Transaction preflight ignores active-document error after save; verify document identity, unknown invariants, sketch analysis success, file integrity and final-save failure semantics. Recovery must not report success after failed selection/sketch cleanup. |
+| SAFE-018 | High | Drawing creation can leave partial views/sketches after failure; verify view activation, sheet-qualified identity, scale, rename, annotation placement and actual count. Reject unknown document type and incomplete enumeration. |
+| SAFE-019 | High | Assembly diagnostics: ignored rebuild, unbounded or incomplete mate traversal, unavailable diagnostics treated as no errors, selection cleanup and rename failures; verify complete dependency scan and actual configuration of exploded views. Preload fallback may omit read-only flag. |
+| SAFE-020 | High | Sweep/profile validation: missing arc endpoints treated closed, plane contact not actual profile contact, custom planes unverified, sampled curvature may miss violations, localized plane names, nonfinite inputs and scale-sensitive tolerances. Verify actual geometry and rollback after feature deletion; verify merge geometry, not just named body. |
+| SAFE-021 | High | Insert/pocket scope and transaction results: missing scope metadata or verification steps must not imply success. Validate offset worker finite closed polygon, numeric inputs, unit consistency, budgets and forwarded ui_guard/recovery. |
+| SAFE-022 | High | Export integrity: native signature and STEP textual counts insufficient; verify reopenable files and solid geometry; canonicalize filesystem aliases, validate tessellation connectivity and finite normals; handle Unicode STL names and residual backups. |
+| SAFE-023 | High | Native body silhouette isolation/restoration improved in Batch 90 (3ed2e2551bd2f42ea264cd3fffd6cf53fdfe1f6d); live verification of viewport, selection, visibility, document identity and COM read-back overhead still required. |
+| SAFE-024 | High | Geometry probe AddToDB guard: setter may mutate then raise; sketch activation/orientation precede validation. Verify original state and cleanup on all failures. |
+| SAFE-025 | High | Tool registry silently filters arguments, ignores unknown schema constraints and dynamically resolves methods; explicit dispatch allowlist, strict validation and mutation classification required. |
+| REL-006 | Critical | Timed-out/blocked job may continue CAD writes and be pruned while alive. Retain live worker and checkpoint, block writes until reconciled, distinguish watchdog terminal status from actual thread termination. |
+| REL-007 | High | Jobs use process-global stdout/stderr, unsynchronized state, wall-clock deadlines; worker errors can overwrite watchdog diagnostics; initialization outside try and silent subprocess termination failures. Test concurrent jobs, capacity, COM init failure and monotonic deadlines. |
+| REL-008 | High | Agent retired turns may update new session state; Claude Code stale callbacks, duplicate approval IDs and asynchronous disconnect completion remain open. Verify generation-scoped queues, approvals and teardown for both backends. |
+| REL-009 | High | MCP start lock can delay stop; noncooperative transport and live CAD dispatch cancellation remain uncertain. Verify bounded shutdown and reconnect isolation. |
+| REL-010 | Medium | SolidWorks discovery checks existence not executable validity, hardcoded template paths omit 2026, registry sorting lexical, recursive discovery costly. Test numeric versions and valid installation paths. |
+| REL-011 | Medium | Constants silently default unknown planes/views and rely on English names; verify explicit rejection/localization and live type library compatibility. |
+| REL-012 | Medium | Units silently default invalid units, global mutable converter, nonfinite reverse conversion and overflow; validate all entry points and isolate unit state. |
+| REL-013 | Medium | Reference scan limits before filename filtering, lacks cancellation, misclassifies empty assemblies. Verify complete bounded scans and diagnostics. |
+| REL-014 | Medium | Offset worker fixed timeout, no explicit input/output size bounds; enforce transaction budget and resource limits. Segment-grid path validation can allocate excessive buckets for large coordinates; benchmark and bound work. |
+| REL-015 | Medium | Server logging fallback assumes writable temporary directory; report startup failure if neither destination is usable. |
+
+## Remediation sequence
+
+1. Reproduce NUM-001 and NUM-002 with RuntimeWarning promoted to errors; fix root causes without suppressing warnings or weakening tests.
+2. Audit mutation dispatch, checkpoint and job lifecycle together (SAFE-001–006, SAFE-012–016, REL-006); fail closed while outcome uncertain.
+3. Implement durable recovery journal, verified original identity and dependency-aware recovery; preserve unresolved checkpoints and unsaved changes.
+4. Resolve remaining COM, agent, drawing, geometry, export and configuration findings with regression and live evidence.
+5. Benchmark COM round trips and checkpoint overhead, then run live integration, crash injection and large assembly stress gates.
+
+This register is a consolidation of known findings, not an exhaustive audit or release approval. Reconcile each item against current source before implementation; link evidence and keep unresolved items open.
