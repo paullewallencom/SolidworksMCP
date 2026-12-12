@@ -1,6 +1,6 @@
 # Engineering backlog and release gates
 
-Baseline: Batch 59, Windows Python 3.11, 3,092 passing tests, 96.59% combined coverage. Mock coverage is not proof of live CAD safety.
+Baseline: Batch 60, Windows Python 3.11, 3,100 passing tests, 96.65% combined coverage. Mock coverage is not proof of live CAD safety.
 
 All items below remain open unless explicitly marked partial. Close only with a linked implementation commit, regression evidence, and live Windows/SOLIDWORKS evidence where applicable. Update this register in subsequent batches.
 
@@ -47,3 +47,7 @@ API agent clears pending approvals on turn teardown; multi-tool cancellation and
 ## Batch 60 (pending Windows verification)
 
 API reset cancels the active turn and isolates the old transcript from the new conversation. Added cancellation, cleanup and summary regressions. SAFE-007 remains open for live validation and Claude Code. Reset during active CAD does not reverse geometry. Settings and effort coverage deferred to a subsequent batch.
+
+## Batch 61 (pending Windows verification)
+
+Batch 60 verified MCP client and approval at 100%, API agent at 99.20%. Added desktop settings persistence, effort scoring and agent event-loop regression tests. No production changes. Both numerical warnings persist. Transaction recovery and Claude Code safety remain open.

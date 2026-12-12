@@ -213,3 +213,32 @@ class AgentCancellationTests(unittest.IsolatedAsyncioTestCase):
         from solidworks_mcp_app.agent import _block_params
         block = {"type": "text", "text": "hello"}
         self.assertEqual(_block_params([block, object()]), [block])
+
+    async def test_loop_ignores_internal_events_and_collects_result_only(self):
+        from solidworks_mcp_app.effort import resolve_effort
+        block = NS(type="tool_use", id="one", name="read", input={})
+        block.model_dump = lambda **kwargs: {"type": "tool_use", "id": "one",
+                                             "name": "read", "input": {}}
+        finals = iter([NS(content=[block], stop_reason="tool_use", usage=None),
+                       NS(content=[], stop_reason="end_turn", usage=None)])
+        class Stream:
+            async def __aiter__(self):
+                yield NS(type="internal")
+            async def get_final_message(self):
+                return next(finals)
+        @asynccontextmanager
+        async def stream(**kwargs):
+            yield Stream()
+        async def result_only(*args):
+            yield None, {"type": "tool_result", "tool_use_id": "one",
+                         "content": "read result", "is_error": False}
+        self.agent._run_tool = result_only
+        self.mcp.tools = []
+        settings = NS(auto_approve=True, max_tokens=4096, model="test",
+                      system_prompt_extra="")
+        events = [e async for e in self.agent._loop(
+            NS(messages=NS(stream=stream)), settings,
+            resolve_effort("read", "auto", 0, False))]
+        self.assertEqual(events[-1]["type"], "turn_end")
+        self.assertEqual(self.agent.messages[1]["content"][0]["tool_use_id"], "one")
+        self.assertFalse(self.agent._last_turn_failed)
