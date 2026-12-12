@@ -629,6 +629,14 @@ class AssemblyOperations:
                     "An angle mate requires 'angle' (degrees)",
                     SwErrors.swInvalidInput)
 
+            distance_m = (self._units.to_meters(float(distance), unit)
+                          if distance is not None else 0.0)
+            angle_rad = (float(angle) * 3.141592653589793 / 180.0
+                         if angle is not None else 0.0)
+
+            if not math.isfinite(distance_m) or not math.isfinite(angle_rad):
+                return self._result(False, "Mate dimensions must be finite", SwErrors.swInvalidInput)
+
             doc.ClearSelection2(True)
             ok1, described1 = self._resolve_mate_entity(doc, entity1, mark=1,
                                                         append=False)
@@ -646,11 +654,6 @@ class AssemblyOperations:
                     SwErrors.swSelectionError,
                     {"entity1": described1, "entity2": described2})
 
-            distance_m = (self._units.to_meters(float(distance), unit)
-                          if distance is not None else 0.0)
-            angle_rad = (float(angle) * 3.141592653589793 / 180.0
-                         if angle is not None else 0.0)
-
             before = {info["name"] for info in
                       (self._mate_info(f) for f in self._iter_mate_features(doc))}
 
@@ -658,7 +661,7 @@ class AssemblyOperations:
                 doc, self.MATE_TYPES[key], self.ALIGNMENTS[align_key],
                 bool(flip), distance_m, angle_rad, bool(lock_rotation))
 
-            com_get(doc, "EditRebuild3", default=False)
+            rebuilt = com_get(doc, "EditRebuild3", default=False)
             doc.ClearSelection2(True)
 
             after = [self._mate_info(f) for f in self._iter_mate_features(doc)]
@@ -676,7 +679,10 @@ class AssemblyOperations:
                      "error_status": error_status, "method": method,
                      "mate_count": len(after)})
 
-            info = created[-1]
+            if len(created) != 1 or not created[0]["name"]:
+                return self._result(False, "Created mate identity is ambiguous", SwErrors.swFeatureError,
+                                    {"created": created, "model_changed": True})
+            info = created[0]
             if name:
                 renamed = self._rename_mate_feature(doc, info["name"], name)
                 if renamed:
@@ -690,7 +696,9 @@ class AssemblyOperations:
                     "error_status": error_status, "method": method,
                     "mate_count": len(after), "problems": problems}
 
-            if not status_ok or mate_problems:
+            if not status_ok or mate_problems or not rebuilt:
+                data["model_changed"] = True
+                data["rebuild_ok"] = bool(rebuilt)
                 return self._result(False,
                     f"Mate '{info['name']}' was created but is in error "
                     f"(status {error_status}). Delete it or change the "
