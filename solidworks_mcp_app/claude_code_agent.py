@@ -165,6 +165,7 @@ class ClaudeCodeAgent:
 
     def reset(self) -> None:
         """Forget the conversation. The next turn starts a new session."""
+        self._cancelled = True
         self.gate.cancel_all(approved=False)
         self._session_id = None
         self._turn_failed = False
@@ -188,6 +189,7 @@ class ClaudeCodeAgent:
             logger.debug("Disconnect failed", exc_info=True)
 
     async def stop(self) -> None:
+        self._cancelled = True
         client, self._client = self._client, None
         self.gate.cancel_all(approved=False)
         if client is not None:
@@ -198,11 +200,11 @@ class ClaudeCodeAgent:
         self._cancelled = True
         self.gate.cancel_all(approved=False)
         if self._client is not None:
-            asyncio.create_task(self._interrupt())
+            asyncio.create_task(self._interrupt(self._client))
 
-    async def _interrupt(self) -> None:
+    async def _interrupt(self, client) -> None:
         try:
-            await self._client.interrupt()
+            await client.interrupt()
         except Exception:  # noqa: BLE001 - interrupting is best effort
             logger.debug("Interrupt failed", exc_info=True)
 
@@ -264,7 +266,14 @@ class ClaudeCodeAgent:
             self._client = None
 
         client = ClaudeSDKClient(self._options(settings, decision))
-        await client.connect()
+        try:
+            await client.connect()
+        except (Exception, asyncio.CancelledError):
+            await self._close(client)
+            raise
+        if self._cancelled:
+            await self._close(client)
+            raise RuntimeError("Turn cancelled during connection")
         self._client = client
         self._options_key = signature
         return client
@@ -282,32 +291,35 @@ class ClaudeCodeAgent:
         """
         name = base_tool_name(tool_name)
         call_id = getattr(context, "tool_use_id", None) or name
+        if self._cancelled:
+            return PermissionResultDeny(message="Turn cancelled before dispatch.")
         self._tool_names[call_id] = name
         needs = requires_approval(name, tool_input) and not self._auto_approve
-        await self._publish({"type": "tool_call", "id": call_id,
-                             "name": name, "input": tool_input,
-                             "risk": risk_level(name, tool_input),
-                             "needs_approval": needs})
-        if not needs:
+        pending = self.gate.request(call_id, name, tool_input) if needs else None
+        try:
+            await self._publish({"type": "tool_call", "id": call_id,
+                                 "name": name, "input": tool_input,
+                                 "risk": risk_level(name, tool_input),
+                                 "needs_approval": needs})
+            if pending is not None:
+                approved = await self.gate.wait(pending)
+                if not approved or self._cancelled:
+                    await self._publish({"type": "tool_denied", "id": call_id,
+                                         "name": name})
+                    return PermissionResultDeny(message="Tool not approved or turn cancelled.")
+                await self._publish({"type": "tool_approved", "id": call_id})
+            if self._cancelled:
+                return PermissionResultDeny(message="Turn cancelled before dispatch.")
             await self._publish({"type": "tool_running", "id": call_id,
                                  "name": name})
+            if self._cancelled:
+                return PermissionResultDeny(message="Turn cancelled before dispatch.")
             return PermissionResultAllow()
-
-        # The call is registered with the gate before the question is
-        # published, so an answer cannot arrive for a call the gate has not
-        # heard of yet.
-        pending = self.gate.request(call_id, name, tool_input)
-        approved = await self.gate.wait(pending)
-        if not approved:
-            await self._publish({"type": "tool_denied", "id": call_id,
-                                 "name": name})
-            return PermissionResultDeny(
-                message=("The user did not approve this call. Do not run it "
-                         "again. Ask what they would like to do instead."))
-        await self._publish({"type": "tool_approved", "id": call_id})
-        await self._publish({"type": "tool_running", "id": call_id,
-                             "name": name})
-        return PermissionResultAllow()
+        finally:
+            if pending is not None:
+                self.gate.resolve(call_id, False)
+                if not pending.future.cancelled():
+                    await self.gate.wait(pending)
 
     async def _publish(self, event: Dict[str, Any]) -> None:
         if self._events is not None:
@@ -327,6 +339,9 @@ class ClaudeCodeAgent:
                                       self._turn_failed)
             yield {"type": "effort", **decision.as_dict()}
 
+            if self._cancelled:
+                yield {"type": "cancelled"}
+                return
             self._events = asyncio.Queue()
             try:
                 client = await self._ensure_client(settings, decision)
@@ -356,9 +371,12 @@ class ClaudeCodeAgent:
                         break
                     yield event
             finally:
-                self._events = None
+                self.gate.cancel_all(approved=False)
                 if not reader.done():
+                    self._cancelled = True
                     reader.cancel()
+                    await asyncio.gather(reader, return_exceptions=True)
+                self._events = None
                 self._turns += 1
 
     async def _read(self, client: ClaudeSDKClient, prompt: str) -> None:

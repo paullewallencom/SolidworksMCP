@@ -51,3 +51,7 @@ API reset cancels the active turn and isolates the old transcript from the new c
 ## Batch 61 (pending Windows verification)
 
 Batch 60 verified MCP client and approval at 100%, API agent at 99.20%. Added desktop settings persistence, effort scoring and agent event-loop regression tests. No production changes. Both numerical warnings persist. Transaction recovery and Claude Code safety remain open.
+
+## Batch 62 (pending Windows verification)
+
+Batch 61 verified 3,110 tests, 96.74% coverage; API agent, settings and effort complete. Claude Code permission registration precedes publication; cancellation guards, captured interrupt target, failed connection cleanup and reader teardown added. SDK callback/session isolation and live validation remain open. Both NumPy warnings persist.
