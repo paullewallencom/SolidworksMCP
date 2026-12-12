@@ -247,3 +247,96 @@ class DocumentGuardTests(unittest.TestCase):
         result = self.sw.list_open_documents()
         self.assertTrue(result["success"])
         self.assertEqual([d["type"] for d in result["data"]["documents"]],["Part","Assembly"])
+
+    def test_native_template_missing(self):
+        self.sw._config = NS()
+        self.app.GetUserPreferenceStringValue = lambda code:str(self.path)
+        with patch.object(dm,"find_template",return_value=None),patch.object(dm,"resolve_solidworks_constant",return_value=1):
+            self.assertEqual(self.sw._resolve_document_template("part"),(None,"not_configured"))
+
+    def test_connection_success_continues_operation(self):
+        self.connected.return_value = False
+        self.sw.connect = Mock(return_value={"success":True})
+        self.sw._resolve_document_template = lambda kind:(str(self.path),"mcp_config")
+        self.app.NewDocument = Mock(return_value=self.doc)
+        self.app.GetFirstDocument = lambda:None
+        self.path.touch()
+        self.app.OpenDoc6 = Mock(return_value=self.doc)
+        for name,args in [("create_new_part",()),("create_new_assembly",()),("open_document",(str(self.path),)),("list_open_documents",())]:
+            with self.subTest(name=name):
+                result = getattr(self.sw,name)(*args)
+                self.assertTrue(result["success"],result)
+        self.assertEqual(self.sw.connect.call_count,4)
+
+    def test_saveas2_returns_false(self):
+        self.doc.SaveAs = Mock(return_value=False)
+        self.doc.Extension.SaveAs = Mock(return_value=False)
+        self.doc.Extension.SaveAs2 = Mock(return_value=False)
+        self.assertFalse(self.sw.save_document(str(self.path))["success"])
+
+    def test_save_outer_exception(self):
+        self.sw.get_active_doc = Mock(side_effect=RuntimeError("COM"))
+        self.assertFalse(self.sw.save_document()["success"])
+
+    def test_close_no_active_document(self):
+        self.sw.get_active_doc = lambda:(None,{"success":False,"error_code":int(dm.SwErrors.swNoActiveDocument)})
+        self.app.CloseDoc = Mock()
+        self.assertTrue(self.sw.close_document()["success"])
+        self.app.CloseDoc.assert_not_called()
+
+    def test_close_after_successful_save(self):
+        self.sw.save_document = Mock(return_value={"success":True})
+        self.app.CloseDoc = Mock()
+        self.app.ActiveDoc = None
+        self.assertTrue(self.sw.close_document(save=True)["success"])
+        self.app.CloseDoc.assert_called_once_with("Part1.SLDPRT")
+
+    def test_close_clean_document(self):
+        self.doc.GetSaveFlag = lambda:False
+        self.app.CloseDoc = Mock()
+        self.app.ActiveDoc = None
+        self.assertTrue(self.sw.close_document()["success"])
+        self.app.CloseDoc.assert_called_once_with("Part1.SLDPRT")
+
+    def test_close_readback_unavailable(self):
+        self.app.CloseDoc = Mock()
+        # Missing ActiveDoc raises AttributeError in the direct readback.
+        result = self.sw.close_document(discard_changes=True)
+        self.assertTrue(result["success"])
+
+    def test_close_com_exception(self):
+        self.app.CloseDoc = Mock(side_effect=RuntimeError("COM"))
+        self.assertFalse(self.sw.close_document(discard_changes=True)["success"])
+
+    def test_info_feature_count_exception_is_nonfatal(self):
+        original = dm.com_get
+        def read(obj,name,*args,**kwargs):
+            if name == "GetFeatureCount":
+                raise RuntimeError("COM")
+            return original(obj,name,*args,**kwargs)
+        with patch.object(dm,"com_get",side_effect=read):
+            result = self.sw.get_document_info()
+        self.assertTrue(result["success"])
+        self.assertNotIn("feature_count",result["data"])
+
+    def test_info_outer_exception(self):
+        self.sw.get_active_doc = Mock(side_effect=RuntimeError("COM"))
+        self.assertFalse(self.sw.get_document_info()["success"])
+
+    def test_list_skips_unreadable_document(self):
+        second = NS(GetTitle=lambda:"Assembly",GetType=2,GetNext=lambda:None)
+        self.doc.GetNext = lambda:second
+        self.app.GetFirstDocument = lambda:self.doc
+        original = dm.com_get
+        def read(obj,name,*args,**kwargs):
+            if obj is self.doc and name == "GetTitle":
+                raise RuntimeError("COM")
+            return original(obj,name,*args,**kwargs)
+        with patch.object(dm,"com_get",side_effect=read):
+            result = self.sw.list_open_documents()
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["documents"],[{"title":"Assembly","type":"Assembly"}])
+
+    def test_list_outer_exception(self):
+        with patch.object(dm,"com_get",side_effect=RuntimeError("COM")):
+            self.assertFalse(self.sw.list_open_documents()["success"])
