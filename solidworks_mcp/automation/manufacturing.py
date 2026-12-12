@@ -327,7 +327,7 @@ class ManufacturingOperations:
                     "be found on disk.", SwErrors.swInvalidInput)
             original = source_path
 
-            wanted = [f.strip().lower() for f in (formats or ALL_FORMATS)]
+            wanted = [f.strip().lower() for f in (ALL_FORMATS if formats is None else formats)]
             unknown = [f for f in wanted if f not in ALL_FORMATS]
             if unknown:
                 return self._result(False,
