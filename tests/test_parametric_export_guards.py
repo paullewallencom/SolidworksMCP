@@ -95,3 +95,50 @@ class ParametricExportGuards(unittest.TestCase):
         result=self.sw._analyze_sketch_objects(self.doc,NS(Name="Sketch"),sketch)
         self.assertEqual(result["status"],"fully_defined")
         self.assertEqual(len(result["items"]),1)
+
+    def test_discontinuous_nurbs_refinement_limit(self):
+        nurbs={"degree":1,"control_points":[[0,0],[1,0],[1,10],[2,10]],"knots":[0,0,.5,.5,1,1]}
+        with self.assertRaisesRegex(RuntimeError,"refinement depth"):
+            self.sw._adaptive_nurbs_points(nurbs,1e-6)
+
+    def test_svg_optional_geometry(self):
+        import tempfile
+        from pathlib import Path
+        import xml.etree.ElementTree as ET
+        entities=[
+            {"id":"arc","type":"arc","center":[0,0],"start":[1,0],"end":[0,1],"radius":1,"start_angle":0,"end_angle":1.5707963267948966},
+            {"id":"ellipse","type":"ellipse","center":[0,0],"major_radius":2,"minor_radius":1},
+            {"id":"invalid_ellipse","type":"ellipse","center":[0,0],"major_radius":0,"minor_radius":1},
+            {"id":"empty_spline","type":"spline"},
+            {"id":"unknown","type":"point","point":[0,0]},
+        ]
+        geometry={"sketch":{"name":"Sketch","bbox":{"min":[-2,-1],"max":[2,1]}},"entities":entities}
+        empty={"sketch":{"name":"Empty","bbox":None},"entities":[]}
+        self.sw._load_geometry_payload=Mock(side_effect=[({},empty),({},geometry)])
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"test.svg"
+            result=self.sw.render_sketch_svg(["Empty","Sketch"],str(path),view={"invert_y_for_display":False})
+            self.assertTrue(result["success"],result)
+            root=ET.parse(path).getroot()
+            ns={"s":"http://www.w3.org/2000/svg"}
+            self.assertEqual(len(root.findall(".//s:ellipse",ns)),1)
+            self.assertEqual(len(root.findall(".//s:path",ns)),1)
+            self.assertIsNone(root.find("s:g",ns).get("transform"))
+
+    def test_unknown_sampling_type(self):
+        self.assertEqual(self.sw._sample_geometry_entities({"entities":[{"id":"a","type":"unknown"}]},.1),[])
+
+    def test_export_incomplete_center_geometry(self):
+        self.sw.get_active_doc=Mock(return_value=(self.doc,None))
+        feature=NS(Name="Sketch")
+        self.sw._find_sketch_feature=Mock(return_value=feature)
+        self.sw._sketch_specific=Mock(return_value=NS())
+        self.sw._document_key=Mock(return_value="Part")
+        self.sw._sketch_segments=Mock(return_value=[object(),object()])
+        self.sw._export_segment=Mock(side_effect=[
+            {"id":"a","type":"point","center":[1,2],"construction":False},
+            {"id":"b","type":"ellipse","center":[3,4],"construction":False},
+        ])
+        result=self.sw.export_sketch_geometry("Sketch",unit="mm",include={"topology":False},output={"mode":"inline"})
+        self.assertTrue(result["success"],result)
+        self.assertEqual(result["data"]["geometry"]["sketch"]["bbox"],{"min":[1,2],"max":[3,4]})
