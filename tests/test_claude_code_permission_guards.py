@@ -186,3 +186,92 @@ class ClaudePermissionTests(unittest.IsolatedAsyncioTestCase):
                 pass
         self.assertIsNone(self.agent._events)
         self.assertFalse(self.agent.busy)
+
+    async def test_replacement_closes_old_client_and_resumes(self):
+        settings = NS(model="test", system_prompt_extra="shop", cli_path="")
+        old = NS(disconnect=AsyncMock())
+        new = NS(connect=AsyncMock(), disconnect=AsyncMock())
+        self.agent._client = old
+        self.agent._session_id = "session"
+        with patch.object(mod, "ClaudeSDKClient", return_value=new) as factory:
+            self.assertIs(await self.agent._ensure_client(settings, NS(level="low")), new)
+        old.disconnect.assert_awaited_once()
+        new.connect.assert_awaited_once()
+        self.assertEqual(factory.call_args.args[0].resume, "session")
+        self.assertIn("shop", factory.call_args.args[0].system_prompt)
+
+    async def test_cancel_during_replacement(self):
+        async def disconnect():
+            self.agent.cancel()
+        self.agent._client = NS(disconnect=AsyncMock(side_effect=disconnect))
+        settings = NS(model="test", system_prompt_extra="", cli_path="")
+        with patch.object(mod, "ClaudeSDKClient") as factory:
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                await self.agent._ensure_client(settings, NS(level="low"))
+        factory.assert_not_called()
+
+    async def test_reset_disconnects_old_client(self):
+        client = NS(disconnect=AsyncMock())
+        self.agent._client = client
+        self.agent._session_id = "old"
+        self.agent.reset()
+        await asyncio.sleep(0)
+        client.disconnect.assert_awaited_once()
+        self.assertEqual(self.agent.transcript(), [{"role": "session", "content": ""}])
+
+    async def test_cancel_at_turn_start(self):
+        self.agent._settings = lambda: NS(auto_approve=False, effort="auto")
+        client = NS(disconnect=AsyncMock(), query=AsyncMock())
+        self.agent._client = client
+        self.agent._ensure_client = AsyncMock(return_value=client)
+        turn = self.agent.run_turn("inspect")
+        await anext(turn)
+        await anext(turn)
+        self.agent._cancelled = True
+        self.assertEqual((await anext(turn))["type"], "cancelled")
+        await turn.aclose()
+        client.query.assert_not_awaited()
+        client.disconnect.assert_awaited_once()
+
+    async def test_reader_error_reports_failure(self):
+        self.agent._events = asyncio.Queue()
+        client = NS(query=AsyncMock(side_effect=RuntimeError("transport")))
+        with self.assertLogs(mod.logger, level="ERROR"):
+            await self.agent._read(client, "inspect")
+        self.assertTrue(self.agent._turn_failed)
+        self.assertIn("transport", (await self.agent._events.get())["message"])
+        self.assertIsNone(await self.agent._events.get())
+
+    async def test_reader_cancellation_signals_end(self):
+        self.agent._events = asyncio.Queue()
+        client = NS(query=AsyncMock(side_effect=asyncio.CancelledError()))
+        with self.assertRaises(asyncio.CancelledError):
+            await self.agent._read(client, "inspect")
+        self.assertIsNone(await self.agent._events.get())
+
+    async def test_abandoned_reader_is_awaited(self):
+        self.agent._settings = lambda: NS(auto_approve=False, effort="auto")
+        finished = asyncio.Event()
+        async def read(client, prompt):
+            try:
+                await self.agent._events.put({"type": "text_delta", "text": "partial"})
+                await asyncio.Event().wait()
+            finally:
+                finished.set()
+        client = NS(disconnect=AsyncMock())
+        self.agent._client = client
+        self.agent._ensure_client = AsyncMock(return_value=client)
+        self.agent._read = read
+        turn = self.agent.run_turn("inspect")
+        await anext(turn)
+        await anext(turn)
+        self.assertEqual((await anext(turn))["type"], "text_delta")
+        await turn.aclose()
+        self.assertTrue(finished.is_set())
+        client.disconnect.assert_awaited_once()
+
+    def test_result_text_variants(self):
+        self.assertEqual(mod._result_text(["raw", {"type": "image"}, {"type": "text", "text": "detail"}]), "raw\ndetail")
+        self.assertEqual(mod._result_text(None), "")
+        self.assertEqual(mod._summarize("", True), "done")
+        self.assertEqual(mod._summarize("", False), "failed")
