@@ -4878,6 +4878,11 @@ class FakeAssemblyAutomation(SolidWorksAutomation):
     def _preload_component_document(self, path, configuration=None):
         return True
 
+    def activate_document(self, title):
+        # This fixture keeps its assembly active during simulated preload.
+        return self._result(title == self.doc.GetTitle(),
+                            "Simulated assembly activation")
+
 
 class AssemblyTests(unittest.TestCase):
     def _automation(self, **kwargs):
