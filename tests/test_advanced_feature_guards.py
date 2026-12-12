@@ -470,3 +470,21 @@ class RemainingManagementGuardTests(unittest.TestCase):
         self.assertEqual(len(combos),8)
         self.assertEqual(len(set(combos)),8)
         self.assertEqual(combos[0],(True,False,True))
+
+
+class UntouchedBodyGuardTests(unittest.TestCase):
+    setUp = ScopedCutRecoveryTests.setUp
+    create_cut = ScopedCutRecoveryTests.create_cut
+    find_body = ScopedCutRecoveryTests.find_body
+    cut = ScopedCutRecoveryTests.cut
+
+    def test_untouched_body_excluded_from_matching(self):
+        untouched=NS(Name="Deck",GetBodyBox=self.box)
+        replacement=NS(Name="New",GetBodyBox=[0,0,0,.009,.02,.03])
+        self.after=[untouched,replacement]
+        self.sw._get_solid_bodies=lambda d:self.after if self.cut_done else [self.before,untouched]
+        result=self.cut()
+        self.assertTrue(result["success"],result)
+        self.assertEqual(untouched.Name,"Deck")
+        self.assertEqual(replacement.Name,"Rail")
+        self.assertEqual(result["data"]["scope_name_restorations"],[{"from":"New","to":"Rail"}])
