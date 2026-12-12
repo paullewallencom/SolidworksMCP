@@ -317,3 +317,42 @@ class ClaudePermissionTests(unittest.IsolatedAsyncioTestCase):
 
     def test_system_message_is_ignored(self):
         self.assertEqual(self.agent._translate(mod.SystemMessage(subtype="init", data={})), [])
+
+    async def test_cancel_at_effort_finishes_generator(self):
+        self.agent._settings = lambda: NS(auto_approve=False, effort="auto")
+        self.agent._ensure_client = AsyncMock()
+        turn = self.agent.run_turn("inspect")
+        await anext(turn)
+        self.agent.cancel()
+        self.assertEqual((await anext(turn))["type"], "cancelled")
+        with self.assertRaises(StopAsyncIteration):
+            await anext(turn)
+        self.agent._ensure_client.assert_not_awaited()
+        self.assertFalse(self.agent.busy)
+
+    async def test_reset_at_turn_start_finishes_without_double_disconnect(self):
+        self.agent._settings = lambda: NS(auto_approve=False, effort="auto")
+        client = NS(disconnect=AsyncMock(), query=AsyncMock())
+        self.agent._client = client
+        self.agent._ensure_client = AsyncMock(return_value=client)
+        turn = self.agent.run_turn("inspect")
+        await anext(turn)
+        await anext(turn)
+        self.agent.reset()
+        self.assertEqual((await anext(turn))["type"], "cancelled")
+        with self.assertRaises(StopAsyncIteration):
+            await anext(turn)
+        await asyncio.sleep(0)
+        client.disconnect.assert_awaited_once()
+        client.query.assert_not_awaited()
+        self.assertEqual(self.agent._turns, 0)
+        self.assertIsNone(self.agent._events)
+
+    async def test_reader_finishes_without_event_consumer(self):
+        async def responses():
+            for item in ():
+                yield item
+        client = NS(query=AsyncMock(), receive_response=responses)
+        await self.agent._read(client, "inspect")
+        client.query.assert_awaited_once_with("inspect")
+        self.assertIsNone(self.agent._events)
