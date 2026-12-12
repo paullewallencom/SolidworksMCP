@@ -516,8 +516,7 @@ class AdvancedFeatureOperations:
             for o in orevs:
                 for f in fstarts:
                     combo = (d, o, f)
-                    if combo not in combos:
-                        combos.append(combo)
+                    combos.append(combo)
         return combos
 
     def _create_with_flag_search(self, is_cut, sketch_name, params, unit):
@@ -978,28 +977,27 @@ class AdvancedFeatureOperations:
             tol = float(expected_bbox.get("tolerance", 0.5))
             exp_min = expected_bbox.get("min")
             exp_max = expected_bbox.get("max")
-            if exp_min and exp_max:
-                outside = []
-                for i, ax in enumerate("xyz"):
-                    if (feature_bbox["min"][i] < float(exp_min[i]) - tol or
-                            feature_bbox["max"][i] > float(exp_max[i]) + tol):
-                        outside.append(ax)
-                if outside:
-                    deleted = self._delete_feature_object(doc, feat, feat_name)
-                    return self._result(False,
-                        f"{op} '{feat_name}' landed OUTSIDE the expected "
-                        f"zone (axes: {','.join(outside)}): actual bbox "
-                        f"{feature_bbox['min']}..{feature_bbox['max']}, "
-                        f"expected {exp_min}..{exp_max} (tol {tol}). Feature "
-                        f"{'rolled back' if deleted else 'ROLLBACK FAILED'}. "
-                        f"Try flipping flip_start_offset/direction_flip or "
-                        f"auto_flags=true.",
-                        SwErrors.swFeatureError,
-                        {"feature_name": feat_name,
-                         "feature_deleted": deleted,
-                         "feature_bbox": feature_bbox,
-                         "expected_bbox": expected_bbox,
-                         "bbox_unit": unit_str})
+            outside = []
+            for i, ax in enumerate("xyz"):
+                if (feature_bbox["min"][i] < float(exp_min[i]) - tol or
+                        feature_bbox["max"][i] > float(exp_max[i]) + tol):
+                    outside.append(ax)
+            if outside:
+                deleted = self._delete_feature_object(doc, feat, feat_name)
+                return self._result(False,
+                    f"{op} '{feat_name}' landed OUTSIDE the expected "
+                    f"zone (axes: {','.join(outside)}): actual bbox "
+                    f"{feature_bbox['min']}..{feature_bbox['max']}, "
+                    f"expected {exp_min}..{exp_max} (tol {tol}). Feature "
+                    f"{'rolled back' if deleted else 'ROLLBACK FAILED'}. "
+                    f"Try flipping flip_start_offset/direction_flip or "
+                    f"auto_flags=true.",
+                    SwErrors.swFeatureError,
+                    {"feature_name": feat_name,
+                     "feature_deleted": deleted,
+                     "feature_bbox": feature_bbox,
+                     "expected_bbox": expected_bbox,
+                     "bbox_unit": unit_str})
 
         # Optional rename - reads back the ACTUAL name, auto-suffixes on
         # collision (SW silently keeps the default name otherwise).
