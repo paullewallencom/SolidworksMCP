@@ -181,3 +181,181 @@ class MoreFeatureRecoveryTests(unittest.TestCase):
     def test_export_missing_original_configuration(self):
         self.doc.ConfigurationManager=None
         self.assertFalse(self.sw.export_file("x.step",configuration="Other")["success"])
+
+
+class MoreFeatureRemainingTests(unittest.TestCase):
+    setUp=MoreFeatureRecoveryTests.setUp
+
+    def test_midplane_selection_failure(self):
+        with patch.object(self.sw,"_select_plane_or_face",side_effect=[True,False]):
+            result=self.sw._mid_plane(self.doc,"A",None,"B",None,None,"mm")
+        self.assertFalse(result["success"])
+
+    def test_midplane_creation_failure(self):
+        error={"success":False}
+        with patch.object(self.sw,"_select_plane_or_face",return_value=True),patch.object(self.sw,"measure",return_value={"success":True,"data":{"distance":.02}}),patch.object(self.sw,"reference_plane",return_value=error):
+            self.assertIs(self.sw._mid_plane(self.doc,"A",None,"B",None,None,"mm"),error)
+
+    def test_midplane_both_sides_fail(self):
+        with patch.object(self.sw,"_select_plane_or_face",return_value=True),patch.object(self.sw,"measure",return_value={"success":True,"data":{"distance":.02}}),patch.object(self.sw,"reference_plane",return_value={"success":True,"data":{"feature_name":"Plane"}}),patch.object(self.sw,"delete_feature",return_value={"success":True}) as delete:
+            result=self.sw._mid_plane(self.doc,"A",None,"B",None,None,"mm")
+        self.assertFalse(result["success"])
+        self.assertEqual(delete.call_count,2)
+
+    def test_revolve_sketch_close_exception(self):
+        self.doc.SketchManager.ActiveSketch=object()
+        self.doc.SketchManager.InsertSketch=Mock(side_effect=RuntimeError("close"))
+        self.assertTrue(self.sw.revolve_boss()["success"])
+
+    def test_circular_axis_missing(self):
+        with patch.object(self.sw,"_select_direction",return_value=False):
+            self.assertFalse(self.sw.circular_pattern(["A"])["success"])
+
+    def test_circular_seed_missing(self):
+        with patch.object(self.sw,"_select_direction",return_value=True),patch.object(self.sw,"_select_features",return_value=False):
+            self.assertFalse(self.sw.circular_pattern(["A"])["success"])
+
+    def test_mirror_ray_miss(self):
+        with patch.object(mf,"select_by_ray",return_value=False):
+            self.assertFalse(self.sw.mirror_feature(mirror_face_ray={"origin":[0,0,0],"direction":[0,0,1]})["success"])
+
+    def test_mirror_missing_body(self):
+        self.sw._find_body=lambda *a:None
+        with patch.object(self.sw,"resolve_plane_name",return_value="Plane"):
+            self.assertFalse(self.sw.mirror_feature(mirror_plane="Plane",mirror_bodies=["A"])["success"])
+
+    def test_mirror_missing_seed(self):
+        with patch.object(self.sw,"resolve_plane_name",return_value="Plane"),patch.object(self.sw,"_select_features",return_value=False):
+            self.assertFalse(self.sw.mirror_feature(mirror_plane="Plane",seed_features=["A"])["success"])
+
+    def test_direction_all_named_types_miss(self):
+        mf.select_by_id2.return_value=False
+        self.assertFalse(self.sw._select_direction(self.doc,None,"A",1,"mm"))
+
+    def test_feature_selection_fallback_success(self):
+        self.sw._find_feature=lambda *a:NS(Select2=lambda *a:False)
+        with patch.object(self.sw,"_mark_seldata",return_value=object()):
+            self.assertTrue(self.sw._select_features(self.doc,["A"],4))
+
+    def test_skip_definition_exception(self):
+        self.sw._find_feature=lambda *a:NS(GetDefinition=object())
+        with patch.object(mf,"typed",side_effect=RuntimeError("definition")):
+            result=self.sw._apply_skipped_instances(self.doc,"Pattern",[[1,0]])
+        self.assertEqual(result,{"verified":False,"error":"definition"})
+
+
+class ExportRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.sw=FakeSolidAutomation()
+        self.doc=self.sw.doc
+        self.ints={75:203,78:1,211:0}
+        self.toggles={69:False}
+        self.app=NS(GetUserPreferenceIntegerValue=lambda p:self.ints.get(p),GetUserPreferenceToggle=lambda p:self.toggles.get(p),SetUserPreferenceIntegerValue=Mock(side_effect=self.ints.__setitem__),SetUserPreferenceToggle=Mock(side_effect=self.toggles.__setitem__))
+        self.sw._sw_app=self.app
+        self.doc.ConfigurationManager=NS(ActiveConfiguration=NS(Name="Default"))
+
+    def test_configuration_switch_rejected(self):
+        error={"success":False}
+        with patch.object(self.sw,"activate_configuration",return_value=error) as activate:
+            self.assertIs(self.sw.export_file("x.step",configuration="Other"),error)
+        self.assertEqual([c.args for c in activate.call_args_list],[("Other",),("Default",)])
+
+    def test_same_configuration_no_switch(self):
+        with patch.object(self.sw,"activate_configuration") as activate,patch.object(self.sw,"_export_file_core",return_value={"success":True}):
+            result=self.sw.export_file("x.step",configuration="Default")
+        activate.assert_not_called()
+        self.assertEqual(result["data"]["options"],{"configuration":"Default"})
+
+    def test_step_preference_restored(self):
+        def export(*a):
+            self.assertEqual(self.ints[75],242)
+            return {"success":True}
+        with patch.object(self.sw,"_export_file_core",side_effect=export):
+            result=self.sw.export_file("x.step",step_ap=242)
+        self.assertEqual(result["data"]["options"],{"step_ap":242})
+        self.assertEqual(self.ints[75],203)
+
+    def test_integer_preference_rejected(self):
+        self.app.SetUserPreferenceIntegerValue.side_effect=None
+        with patch.object(self.sw,"_export_file_core") as export:
+            self.assertFalse(self.sw.export_file("x.step",step_ap=242)["success"])
+        export.assert_not_called()
+
+    def test_toggle_unreadable(self):
+        self.toggles.clear()
+        with patch.object(self.sw,"_export_file_core") as export:
+            self.assertFalse(self.sw.export_file("x.stl",stl={"binary":True})["success"])
+        export.assert_not_called()
+        self.app.SetUserPreferenceToggle.assert_not_called()
+
+    def test_toggle_rejected(self):
+        self.app.SetUserPreferenceToggle.side_effect=None
+        self.assertFalse(self.sw.export_file("x.stl",stl={"binary":True})["success"])
+
+    def test_stl_preferences_restored(self):
+        options={"binary":True,"quality":"fine","units":"cm"}
+        def export(*a):
+            self.assertEqual(self.ints[78],2)
+            self.assertEqual(self.ints[211],1)
+            self.assertTrue(self.toggles[69])
+            return {"success":True}
+        with patch.object(self.sw,"_export_file_core",side_effect=export):
+            result=self.sw.export_file("x.stl",stl=options)
+        self.assertEqual(result["data"]["options"],{"stl":options})
+        self.assertEqual(self.ints,{75:203,78:1,211:0})
+        self.assertFalse(self.toggles[69])
+
+    def test_no_options_success(self):
+        with patch.object(self.sw,"_export_file_core",return_value={"success":True}):
+            self.assertEqual(self.sw.export_file("x.step"),{"success":True})
+
+    def test_integer_restore_exception(self):
+        self.app.SetUserPreferenceIntegerValue.side_effect=[None,RuntimeError("restore")]
+        self.app.GetUserPreferenceIntegerValue=lambda p:next(self.values)
+        self.values=iter([203,242])
+        with patch.object(self.sw,"_export_file_core",return_value={"success":True}):
+            self.assertTrue(self.sw.export_file("x.step",step_ap=242)["success"])
+
+    def test_toggle_restore_exception(self):
+        self.app.SetUserPreferenceToggle.side_effect=[None,RuntimeError("restore")]
+        self.values=iter([False,True])
+        self.app.GetUserPreferenceToggle=lambda p:next(self.values)
+        with patch.object(self.sw,"_export_file_core",return_value={"success":True}):
+            self.assertTrue(self.sw.export_file("x.stl",stl={"binary":True})["success"])
+
+    def test_configuration_restore_exception(self):
+        with patch.object(self.sw,"activate_configuration",side_effect=[{"success":True},RuntimeError("restore")]),patch.object(self.sw,"_export_file_core",return_value={"success":True}):
+            self.assertTrue(self.sw.export_file("x.step",configuration="Other")["success"])
+
+    def test_export_fallback_creates_directory_and_file(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        self.doc.Extension.SaveAs=Mock(side_effect=RuntimeError("primary"))
+        def save(path,*args):
+            Path(path).write_bytes(b"STEP")
+            return True
+        self.doc.SaveAs3=save
+        with TemporaryDirectory() as tmp,patch.object(mf.win32com.client,"VARIANT",side_effect=lambda t,v:NS(value=v)):
+            result=self.sw._export_file_core(str(Path(tmp)/"nested"/"x.step"))
+        self.assertTrue(result["success"],result)
+        self.assertEqual(result["data"]["size_bytes"],4)
+
+    def test_both_export_apis_fail(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        self.doc.Extension.SaveAs=Mock(side_effect=RuntimeError("primary"))
+        self.doc.SaveAs3=Mock(side_effect=RuntimeError("fallback"))
+        with TemporaryDirectory() as tmp,patch.object(mf.win32com.client,"VARIANT",side_effect=lambda t,v:NS(value=v)):
+            self.assertFalse(self.sw._export_file_core(str(Path(tmp)/"x.step"))["success"])
+
+    def test_empty_export_rejected(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        def save(path,*args):
+            Path(path).touch()
+            return True
+        self.doc.Extension.SaveAs=save
+        with TemporaryDirectory() as tmp,patch.object(mf.win32com.client,"VARIANT",side_effect=lambda t,v:NS(value=v)):
+            result=self.sw._export_file_core(str(Path(tmp)/"x.step"))
+        self.assertFalse(result["success"])
+        self.assertIn("empty file",result["message"])
