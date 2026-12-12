@@ -634,6 +634,9 @@ class ConfigPropertiesOperations:
                     mp.IncludeHiddenBodiesOrComponents = True
                 except Exception as exc:
                     logger.debug("IncludeHiddenBodiesOrComponents: %s", exc)
+                    return self._result(False, "Cannot include hidden geometry", SwErrors.swUnknownError)
+                if not com_get(mp, "IncludeHiddenBodiesOrComponents", default=False):
+                    return self._result(False, "Hidden geometry inclusion not verified", SwErrors.swUnknownError)
 
             k = self._units.from_meters(1.0, unit)
             unit_str = unit or self._units.default_unit.value
@@ -665,6 +668,21 @@ class ConfigPropertiesOperations:
                                           if axes else None)
                 data["inertia_tensor_at_com_kg_m2"] = (
                     [float(v) for v in tensor] if tensor else None)
+
+            for key, value in data.items():
+                if key == "unit" or value is None:
+                    continue
+                values = value if isinstance(value, list) else [value]
+                if not all(math.isfinite(v) for v in values):
+                    return self._result(False, f"Nonfinite measurement: {key}", SwErrors.swUnknownError)
+                if key in ("mass_kg", "volume", "surface_area", "density_kg_m3", "principal_moments_kg_m2") and any(v < 0 for v in values):
+                    return self._result(False, f"Negative measurement: {key}", SwErrors.swUnknownError)
+            for key, size in (("center_of_mass", 3), ("principal_moments_kg_m2", 3),
+                              ("principal_axes", 9), ("inertia_tensor_at_com_kg_m2", 9)):
+                if data.get(key) is not None and len(data[key]) != size:
+                    return self._result(False, f"Invalid measurement shape: {key}", SwErrors.swUnknownError)
+            if all(value is None for key, value in data.items() if key != "unit"):
+                return self._result(False, "No mass measurements available", SwErrors.swUnknownError)
 
             return self._result(True,
                 f"Mass {data['mass_kg']} kg, volume {data['volume']} {unit_str}^3",
@@ -704,8 +722,12 @@ class ConfigPropertiesOperations:
                     if wanted is not None and nm not in wanted:
                         continue
                     box = com_get(body, "GetBodyBox", default=None)
-                    if box and len(box) >= 6:
-                        boxes.append((nm, [float(v) for v in box[:6]]))
+                    if box is None or len(box) != 6:
+                        return self._result(False, f"Bounding box unavailable for {nm}", SwErrors.swUnknownError)
+                    values = [float(v) for v in box]
+                    if not all(math.isfinite(v) for v in values) or any(values[i] > values[i+3] for i in range(3)):
+                        return self._result(False, f"Invalid bounding box for {nm}", SwErrors.swUnknownError)
+                    boxes.append((nm, values))
             elif doc_type == int(SwDocumentTypes.swDocASSEMBLY):
                 comps = com_get(doc, "GetComponents", True, default=None) or []
                 for comp in comps:
@@ -717,15 +739,19 @@ class ConfigPropertiesOperations:
                     if com_get(c2, "IsSuppressed", default=False):
                         continue
                     box = c2.GetBox(True, False)
-                    if box and len(box) >= 6:
-                        boxes.append((nm, [float(v) for v in box[:6]]))
+                    if box is None or len(box) != 6:
+                        return self._result(False, f"Bounding box unavailable for {nm}", SwErrors.swUnknownError)
+                    values = [float(v) for v in box]
+                    if not all(math.isfinite(v) for v in values) or any(values[i] > values[i+3] for i in range(3)):
+                        return self._result(False, f"Invalid bounding box for {nm}", SwErrors.swUnknownError)
+                    boxes.append((nm, values))
             else:
                 return self._result(False,
                     "get_bounding_box supports Part and Assembly documents",
                     SwErrors.swInvalidInput)
 
             if wanted is not None:
-                missing = sorted(wanted - set(seen))
+                missing = sorted(wanted - {name for name, _ in boxes})
                 if missing:
                     return self._result(False,
                         f"Not found: {missing}. Existing: {seen}",
