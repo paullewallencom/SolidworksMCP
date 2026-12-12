@@ -220,4 +220,81 @@ class WindowTests(unittest.TestCase):
             self.assertIsNone(cu._exe_name_for_pid(10))
         self.api.CloseHandle.assert_called_once_with(99)
 
+
+    def test_fast_scan_ignores_hidden_owned_popups(self):
+        self.scan()
+        self.windows[2] = ("Custom", "Hidden", 10)
+        self.owners[2] = 1
+        self.hidden.add(2)
+        self.windows[3] = ("Frame", "Unowned", 10)
+        result = cu.detect_modal_dialog(False)
+        self.assertEqual(result["state"], "UI_READY")
+        self.assertFalse(result["modal"])
+
+    def test_fast_scan_preserves_block_when_another_window_disappears(self):
+        self.scan()
+        self.windows[2] = ("Custom", "Transient", 10)
+        self.windows[3] = ("Custom", "Blocking", 10)
+        self.owners[3] = 1
+        def process_id(hwnd):
+            if hwnd == 2:
+                raise RuntimeError("window disappeared")
+            return 1, self.windows[hwnd][2]
+
+        self.process.GetWindowThreadProcessId = process_id
+        result = cu.detect_modal_dialog(False)
+        self.assertTrue(result["modal"])
+        self.assertEqual(result["state"], "UI_BLOCKED_UNKNOWN_DIALOG")
+        self.assertEqual(result["owned_popup_hwnds"], [3])
+
+    def test_full_scan_preserves_dialog_when_another_window_disappears(self):
+        self.windows[2] = ("Custom", "Transient", 10)
+        self.windows[3] = ("#32770", "Save As", 10)
+        def window_class(hwnd):
+            if hwnd == 2:
+                raise RuntimeError("window disappeared")
+            return self.windows[hwnd][0]
+
+        self.gui.GetClassName = window_class
+        result = self.scan()
+        self.assertTrue(result["modal"])
+        self.assertEqual(result["state"], "UI_BLOCKED_KNOWN_DIALOG")
+        self.assertEqual(result["dialogs"], ["Save As"])
+
+    def test_owned_popup_remains_blocking_when_style_and_bounds_unavailable(self):
+        self.windows[2] = ("Custom", "Options", 10)
+        self.owners[2] = 1
+        def bounds(hwnd):
+            if hwnd == 2:
+                raise RuntimeError("rectangle unavailable")
+            return 0, 0, 100, 100
+
+        self.gui.GetWindowRect = bounds
+        self.gui.GetWindowLong = Mock(side_effect=RuntimeError("style unavailable"))
+        result = self.scan()
+        self.assertTrue(result["modal"])
+        self.assertEqual(result["state"], "UI_BLOCKED_UNKNOWN_DIALOG")
+        detail = result["window_details"][0]
+        self.assertEqual(detail["hwnd"], 2)
+        self.assertEqual(detail["owner_chain"], [1])
+        self.assertIsNone(detail["bounds"])
+
+    def test_main_window_selection_handles_unavailable_candidate_rectangle(self):
+        self.windows[2] = ("Frame", "SOLIDWORKS Part", 10)
+        def bounds(hwnd):
+            if hwnd == 1:
+                raise RuntimeError("rectangle unavailable")
+            return 0, 0, 800, 600
+
+        self.gui.GetWindowRect = bounds
+        result = self.scan()
+        self.assertEqual(result["main_window_hwnd"], 2)
+        self.assertEqual(self.cache, {"hwnd": 2, "pid": 10})
+
+    def test_process_name_empty_path_still_closes_handle(self):
+        self.process.QueryFullProcessImageName.return_value = ""
+        with patch.object(cu, "_exe_name_for_pid", self.original_exe):
+            self.assertIsNone(cu._exe_name_for_pid(10))
+        self.api.CloseHandle.assert_called_once_with(99)
+
     original_exe = staticmethod(cu._exe_name_for_pid)
