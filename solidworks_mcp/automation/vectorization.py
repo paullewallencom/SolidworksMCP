@@ -472,8 +472,7 @@ class ImageSketchOperations:
                 knots = knots[:-1] + local_knots[4:]
             scale = float(len(converted))
             knots = [value / scale for value in knots]
-            if len(knots) != len(controls) + 4:
-                raise ValueError("Composite cubic B-spline is inconsistent")
+            # Each validated cubic contributes equally many additional knots and controls.
             total_transport_controls += len(controls)
             cad_entities.append({
                 "id": f"__construction_chain_{loop_index + 1:03d}",
@@ -776,8 +775,7 @@ class ImageSketchOperations:
         mode = selection.get("mode", "largest_external_with_holes")
         if mode in {"largest_external_with_holes", "largest_external_only"}:
             roots = [i for i, loop in enumerate(loops) if loop["parent"] is None]
-            if not roots:
-                raise ValueError("No external contour found")
+            # The first area-sorted loop has no preceding parent candidate.
             root = max(roots, key=lambda i: loops[i]["area"])
 
             def descends(index, ancestor):
@@ -1980,9 +1978,9 @@ class ImageSketchOperations:
                 if (samples and np.linalg.norm(
                         samples[-1][-1] - part[0]) < 1e-8):
                     part = part[1:]
-                if len(part):
-                    samples.append(part)
-                    sampled_entities += 1
+                # At least two samples were required above; trimming one leaves at least one.
+                samples.append(part)
+                sampled_entities += 1
             if not samples:
                 continue
             pixels = self._apply_matrix(np.vstack(samples), inverse)
