@@ -180,3 +180,24 @@ class FailureTests(unittest.TestCase):
         self.assertIsNone(result["data"]["sketch_name"])
         self.assertEqual(result["data"]["segments_created"],3)
         self.assertFalse(self.manager.AddToDB)
+
+    def test_unknown_add_to_db_state_prevents_geometry(self):
+        self.manager.AddToDB = None
+        result = self.contour()
+        self.assertFalse(result["success"])
+        self.assertIn("Original AddToDB state is unavailable", result["message"])
+        self.assertIsNone(self.manager.AddToDB)
+        self.manager.CreateLine.assert_not_called()
+        self.manager.CreateArc.assert_not_called()
+        self.manager.CreateCenterLine.assert_not_called()
+
+    def test_enabled_add_to_db_state_restored(self):
+        self.manager.AddToDB = True
+        def create(*args):
+            self.assertFalse(self.manager.AddToDB)
+            return object()
+        self.manager.CreateLine.side_effect = create
+        result = self.contour(add_to_db=False)
+        self.assertTrue(result["success"], result)
+        self.assertTrue(self.manager.AddToDB)
+        self.assertEqual(self.manager.CreateLine.call_count, 3)

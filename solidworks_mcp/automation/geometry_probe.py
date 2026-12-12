@@ -588,9 +588,10 @@ class GeometryProbeOperations:
             # NOTE: do NOT disable DisplayWhenAdded - AddToDB already bypasses
             # the display update, so entities exist in the DB but are not drawn
             # until a rebuild. A forced rebuild + redraw is issued afterwards.
-            old_add_to_db = None
             try:
                 old_add_to_db = sk_mgr.AddToDB
+                if old_add_to_db is None:
+                    raise RuntimeError("Original AddToDB state is unavailable")
                 sk_mgr.AddToDB = bool(add_to_db)
             except Exception as e:
                 return self._result(False, f"Could not configure AddToDB: {e}",
@@ -632,11 +633,10 @@ class GeometryProbeOperations:
                     except Exception as se:
                         errors.append(f"seg[{i}] ({stype}): {se}")
             finally:
-                if old_add_to_db is not None:
-                    try:
-                        sk_mgr.AddToDB = old_add_to_db
-                    except Exception as e:
-                        errors.append(f"Could not restore AddToDB: {e}")
+                try:
+                    sk_mgr.AddToDB = old_add_to_db
+                except Exception as e:
+                    errors.append(f"Could not restore AddToDB: {e}")
 
             try:
                 doc.ClearSelection2(True)
