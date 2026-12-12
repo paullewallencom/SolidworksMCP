@@ -1,0 +1,208 @@
+"""View failure paths and bounded geometry regression tests."""
+import unittest
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import Mock, patch
+from solidworks_mcp.automation import view as vw
+from test_v6 import FakeSolidAutomation
+
+
+class ViewGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.sw = FakeSolidAutomation()
+        self.doc = self.sw.doc
+        self.points = [(0,0,0),(1,1,1)]
+        self.identity = [1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0]
+
+    def test_invalid_orientation_basis(self):
+        for data in ([],[float("nan")]+self.identity[1:],[-1]+self.identity[1:]):
+            with self.subTest(data=data),self.assertRaises(ValueError):
+                self.sw._orientation_basis(data)
+
+    def test_no_active_view(self):
+        with self.assertRaisesRegex(RuntimeError,"No active model view"):
+            self.sw._active_view_state(NS())
+
+    def test_no_active_sketch(self):
+        with self.assertRaisesRegex(RuntimeError,"No active sketch"):
+            self.sw._active_sketch_basis(NS())
+
+    def test_assign_missing_view(self):
+        with self.assertRaisesRegex(RuntimeError,"No active model view"):
+            self.sw._assign_view_basis(NS(),{})
+
+    def test_assign_missing_math_utility(self):
+        self.sw._sw_app = NS()
+        with self.assertRaisesRegex(RuntimeError,"Typed IMathUtility"):
+            self.sw._assign_view_basis(NS(ActiveView=NS()),{})
+
+    def test_assign_transform_missing(self):
+        self.sw._sw_app = NS(GetMathUtility=lambda:NS())
+        target = self.sw._orientation_basis(self.identity)
+        with patch.object(vw,"typed",return_value=NS(CreateTransform=lambda a:None)),patch.object(vw.win32com.client,"VARIANT",return_value=None):
+            with self.assertRaisesRegex(RuntimeError,"returned nothing"):
+                self.sw._assign_view_basis(NS(ActiveView=NS()),target)
+
+    def test_redraw_failures(self):
+        doc = NS(GraphicsRedraw2=Mock(side_effect=RuntimeError("COM")),ActiveView=NS())
+        with patch.object(vw,"com_get",side_effect=RuntimeError("COM")):
+            self.sw._redraw_view(doc)
+        doc.GraphicsRedraw2.assert_called_once()
+
+    def test_sketch_missing_inverse(self):
+        doc = NS(SketchManager=NS(ActiveSketch=NS(ModelToSketchTransform=NS())))
+        self.assertEqual(self.sw._active_sketch_model_points(doc),[])
+
+    def test_sketch_bad_points_and_segments(self):
+        sketch = NS(ModelToSketchTransform=NS(Inverse=NS(ArrayData=self.identity)),
+                    GetSketchPoints2=lambda:[NS(X="bad"),NS(X=1,Y=2,Z=3)],
+                    GetSketchSegments=lambda:[NS(),NS(GetCenterPoint2=lambda:NS(X="bad"),GetRadius=lambda:2),NS(GetCenterPoint2=lambda:NS(),GetRadius=lambda:0)])
+        doc = NS(SketchManager=NS(ActiveSketch=sketch))
+        self.assertEqual(self.sw._active_sketch_model_points(doc),[(1,2,3)])
+        with patch.object(vw,"transform_point",side_effect=RuntimeError("COM")):
+            self.assertEqual(self.sw._active_sketch_model_points(doc),[])
+
+    def test_visible_bodies_ignore_invalid_and_hidden(self):
+        doc = NS(GetBodies2=lambda *a:[NS(Visible=False),NS(Visible=True,GetBodyBox=lambda:[0,0,"bad",1,1,1]),NS(Visible=True,GetBodyBox=lambda:[0,0,0,1,1,1])])
+        self.assertEqual(len(self.sw._visible_body_model_points(doc)),8)
+        with patch.object(vw,"com_get",side_effect=RuntimeError("COM")):
+            self.assertEqual(self.sw._visible_body_model_points(doc),[])
+
+    def test_fit_missing_frame(self):
+        with self.assertRaisesRegex(RuntimeError,"frame size unavailable"):
+            self.sw._fit_measurement(NS(),self.points)
+
+    def test_minimized_frame_state_invalid(self):
+        self.sw._sw_app = NS(FrameState="bad")
+        self.assertFalse(self.sw._solidworks_window_minimized())
+
+    def test_minimized_fit_failure(self):
+        self.sw._fit_target_points = lambda d:(self.points,"active_sketch")
+        self.sw._solidworks_window_minimized = lambda:True
+        self.sw._zoom_to_points = Mock(side_effect=RuntimeError("COM"))
+        result = self.sw._fit_active_working_geometry(self.doc)
+        self.assertFalse(result["verified"])
+        self.assertFalse(result["verification_applicable"])
+
+    def test_empty_fit_failure(self):
+        self.sw._fit_target_points = lambda d:([],"empty_geometry")
+        result = self.sw._fit_active_working_geometry(NS(ViewZoomtofit2=Mock(side_effect=RuntimeError("COM"))))
+        self.assertFalse(result["verified"])
+        self.assertIn("empty_geometry_fit_failed",result["reason"])
+
+    def test_initial_fit_measurement_failure(self):
+        self.sw._fit_target_points = lambda d:(self.points,"active_sketch")
+        self.sw._solidworks_window_minimized = lambda:False
+        self.sw._fit_measurement = Mock(side_effect=RuntimeError("pixels"))
+        result = self.sw._fit_active_working_geometry(self.doc)
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["reason"],"pixels")
+
+    def test_fit_final_scale_correction(self):
+        self.sw._fit_target_points = lambda d:(self.points,"active_sketch")
+        self.sw._solidworks_window_minimized = lambda:False
+        self.sw._sw_app = NS(RunCommand=lambda *a:True)
+        self.sw._zoom_to_points = Mock()
+        self.sw._redraw_view = Mock()
+        failed = {"verified":False,"dominant_fill_ratio":0.2}
+        self.sw._fit_measurement = Mock(side_effect=[failed]*7+[{"verified":True}])
+        doc = NS(ActiveView=NS(Scale2=1),ViewZoomtofit2=Mock())
+        result = self.sw._fit_active_working_geometry(doc)
+        self.assertTrue(result["verified"])
+        self.assertIn("Scale2(correction)",result["methods"])
+
+    def test_fit_all_operations_fail(self):
+        self.sw._fit_target_points = lambda d:(self.points,"active_sketch")
+        self.sw._solidworks_window_minimized = lambda:False
+        self.sw._zoom_to_points = Mock(side_effect=RuntimeError("zoom"))
+        self.sw._sw_app = NS(RunCommand=lambda *a:False)
+        self.sw._fit_measurement = Mock(return_value={"verified":False,"dominant_fill_ratio":0})
+        result = self.sw._fit_active_working_geometry(NS(ViewZoomtofit2=Mock(side_effect=RuntimeError("fit"))))
+        self.assertFalse(result["verified"])
+        self.assertEqual(len(result["attempts"]),3)
+
+    def test_named_view_failure(self):
+        doc = NS(ShowNamedView2=Mock(side_effect=RuntimeError("COM")))
+        self.assertFalse(self.sw._apply_named_view(doc,"front"))
+
+    def test_invalid_custom_vectors(self):
+        for direction,up in [([1,2],None),([1,2,float("inf")],None),([1,0,0],[1]),([1,0,0],[0,float("nan"),1])]:
+            self.assertFalse(self.sw.set_view_orientation(view_direction=direction,up_direction=up)["success"])
+
+    def test_custom_view_missing_dependencies(self):
+        for doc,app in [(NS(),NS()),(NS(ActiveView=NS()),NS())]:
+            self.sw.doc = doc
+            self.sw._sw_app = app
+            self.assertFalse(self.sw.set_view_orientation(view_direction=[0,0,-1])["success"])
+
+    def test_custom_view_missing_typed_utility_or_transform(self):
+        self.sw.doc = NS(ActiveView=NS())
+        self.sw._sw_app = NS(GetMathUtility=lambda:NS())
+        for utility in (None,NS(CreateTransform=lambda a:None)):
+            with patch.object(vw,"typed",return_value=utility),patch.object(vw.win32com.client,"VARIANT",return_value=None):
+                self.assertFalse(self.sw.set_view_orientation(view_direction=[0,0,-1])["success"])
+
+    def test_disconnected_view_operations(self):
+        error = {"success":False}
+        self.sw.get_active_doc = lambda:(None,error)
+        for name,args in [("set_view_orientation",()),("orient_normal_to_active_sketch",()),("zoom_to",()),("take_screenshot",("unused.png",)),("section_screenshot",("unused.png",))]:
+            self.assertIs(getattr(self.sw,name)(*args),error)
+
+    def test_invalid_normal_tolerance(self):
+        for value in (0,6):
+            self.assertFalse(self.sw.orient_normal_to_active_sketch(angular_tolerance_deg=value)["success"])
+
+    def test_zoom_invalid_bbox(self):
+        self.assertFalse(self.sw.zoom_to(bbox={"min":[0],"max":[1]})["success"])
+
+    def test_zoom_body_without_box(self):
+        self.sw._find_body = lambda d,n:NS()
+        self.assertFalse(self.sw.zoom_to(bodies=["Body"])["success"])
+
+    def test_zoom_feature_without_faces(self):
+        self.sw._find_feature = lambda d,n:NS()
+        self.sw._feature_bbox_m = lambda f:None
+        self.assertFalse(self.sw.zoom_to(feature="Feature")["success"])
+
+    def test_zoom_redraw_failure(self):
+        doc = NS(ViewZoomTo2=Mock(),GraphicsRedraw2=Mock(side_effect=RuntimeError("COM")))
+        lo,hi = self.sw._apply_zoom_bbox_m(doc,[0,0,0],[1,1,1])
+        self.assertEqual(lo,[-0.15]*3)
+        self.assertEqual(hi,[1.15]*3)
+
+    def test_screenshot_orientation_failure(self):
+        error = {"success":False}
+        self.sw.set_view_orientation = Mock(return_value=error)
+        self.assertIs(self.sw.take_screenshot("unused.png",orientation="front"),error)
+
+    def test_screenshot_zoom_failure(self):
+        self.sw._collect_zoom_bbox_m = lambda *a:(None,"missing")
+        self.assertFalse(self.sw.take_screenshot("unused.png",zoom_to_bodies=["missing"])["success"])
+
+    def test_section_cleanup_readback_failure(self):
+        mgr = NS(RemoveSectionView=Mock(side_effect=RuntimeError("remove")),GetSectionViewData=Mock(side_effect=RuntimeError("readback")))
+        doc = NS(GraphicsRedraw2=Mock(side_effect=RuntimeError("redraw")))
+        with patch.object(vw.time,"sleep"):
+            result = self.sw._remove_section_view_verified(mgr,doc,max_attempts=2)
+        self.assertFalse(result["verified_off"])
+        self.assertEqual(result["attempts"],2)
+        self.assertEqual(result["verification_error"],"readback")
+
+    def test_window_capture_invalid_frame(self):
+        self.sw._sw_app = NS(FrameWidth=0,FrameHeight=0)
+        self.assertFalse(self.sw._capture_sw_window("unused.png",False,None,None)["success"])
+
+    def test_window_capture_rgb_conversion_and_jpeg(self):
+        from PIL import Image
+        self.sw._sw_app = NS(FrameLeft=10,FrameTop=20,FrameWidth=40,FrameHeight=30)
+        self.sw._bring_sw_to_front = Mock()
+        self.sw._find_sw_frame_window = lambda:None
+        with tempfile.TemporaryDirectory() as tmp,patch("PIL.ImageGrab.grab",return_value=Image.new("RGBA",(40,30))) as grab:
+            path = Path(tmp)/"nested"/"capture.jpg"
+            result = self.sw._capture_sw_window(str(path),True,20,20)
+            self.assertTrue(result["success"],result)
+            with Image.open(path) as image:
+                self.assertEqual(image.mode,"RGB")
+                self.assertEqual(image.size,(20,15))
+            grab.assert_called_once_with(bbox=(10,20,50,50),all_screens=True)
