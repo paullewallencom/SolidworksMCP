@@ -1021,8 +1021,7 @@ class ImageSketchOperations:
         extended = np.vstack([dense, dense])
         for start, end in zip(ordered, ordered[1:]):
             segment_points = extended[start:end + 1]
-            if len(segment_points) < 2:
-                continue
+            # Sorted unique corners and the wrapped endpoint guarantee two samples.
             line = self._line_fit(segment_points)
             arc = self._circle_fit(segment_points)
             candidates = []
