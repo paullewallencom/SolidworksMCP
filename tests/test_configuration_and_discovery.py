@@ -327,3 +327,29 @@ class SolidWorksDiscoveryTests(unittest.TestCase):
             self.assertEqual(finder.find_template("assembly"), "template")
         find.assert_called_once_with()
         template.assert_called_once_with("assembly")
+
+
+    def test_import_without_windows_registry(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_finder_without_registry", finder.__file__)
+        isolated = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"winreg": None}):
+            with self.assertLogs(isolated.__name__, level="WARNING") as logs:
+                spec.loader.exec_module(isolated)
+        self.assertFalse(isolated.HAS_WINREG)
+        self.assertEqual(isolated.SolidWorksFinder.REGISTRY_PATHS, [None, None, None])
+        self.assertIn("registry search disabled", logs.output[0])
+        self.assertIsNone(isolated.SolidWorksFinder._find_from_registry())
+
+    def test_registry_exhausts_existing_versions_without_valid_executable(self):
+        registry = NS(OpenKey=lambda key, name: nullcontext(name),
+                      QueryValueEx=Mock(return_value=("missing.exe", 1)))
+        with patch.object(finder, "HAS_WINREG", True), patch.object(
+                finder, "winreg", registry, create=True), patch.object(
+                Finder, "REGISTRY_PATHS", [(1, "installed"), (2, "empty")]), patch.object(
+                Finder, "_get_registry_subkeys", side_effect=[["2026"], []]) as versions, patch.object(
+                finder.os.path, "exists", return_value=False):
+            self.assertIsNone(Finder._find_from_registry())
+        self.assertEqual(versions.call_count, 2)
+        registry.QueryValueEx.assert_called_once_with("2026", "SolidWorks Exe")
