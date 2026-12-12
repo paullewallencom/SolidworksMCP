@@ -1009,6 +1009,9 @@ class AssemblyOperations:
                     f"Component '{name}' not found. Existing: {existing}",
                     SwErrors.swSelectionError, {"existing_components": existing})
 
+            exact_name = com_get(component, "Name2", default=None)
+            if not exact_name:
+                return self._result(False, "Component identity unavailable", SwErrors.swSelectionError)
             mates = self._mates_referencing(doc, component)
             if dry_run:
                 return self._result(True,
@@ -1033,7 +1036,7 @@ class AssemblyOperations:
                 logger.debug(f"DeleteSelection2 failed: {exc}")
 
             doc.ClearSelection2(True)
-            if self._find_component(doc, name) is not None:
+            if self._find_component(doc, exact_name) is not None:
                 return self._result(False,
                     f"Component '{name}' is still in the assembly. It may be "
                     "referenced by a mate or a pattern that must go first.",
@@ -1288,13 +1291,18 @@ class AssemblyOperations:
 
             has_dir2 = (key == "linear" and count2 and int(count2) > 1
                         and (direction2_entity or direction2_edge_ray))
-            if has_dir2:
-                self._select_direction(doc, direction2_edge_ray,
-                                       direction2_entity, mark=2, unit=unit)
+            if key == "linear" and int(count2) > 1 and not has_dir2:
+                doc.ClearSelection2(True)
+                return self._result(False, "Second pattern direction is required", SwErrors.swInvalidInput)
+            if has_dir2 and not self._select_direction(doc, direction2_edge_ray,
+                                       direction2_entity, mark=2, unit=unit):
+                doc.ClearSelection2(True)
+                return self._result(False, "Could not select second pattern direction", SwErrors.swSelectionError)
 
             found, missing = self._select_components(doc, components,
                                                      mark=4, append=True)
             if missing:
+                doc.ClearSelection2(True)
                 return self._result(False,
                     f"Could not select seed component(s): {missing}",
                     SwErrors.swSelectionError, {"missing": missing})
@@ -1458,12 +1466,12 @@ class AssemblyOperations:
                     logger.debug(f"ShowExploded failed: {fallback}")
 
             state = com_get(doc, "IsExploded", default=None)
-            if state is not None and bool(state) != bool(show):
+            if state is None or bool(state) != bool(show):
                 return self._result(False,
                     f"Exploded view '{target}' did not "
                     f"{'explode' if show else 'collapse'}",
                     SwErrors.swUnknownError,
-                    {"exploded_view": target, "exploded": bool(state),
+                    {"exploded_view": target, "exploded": None if state is None else bool(state),
                      "api_error": api_error})
 
             return self._result(True,
