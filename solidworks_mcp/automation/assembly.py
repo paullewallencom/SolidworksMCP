@@ -387,22 +387,35 @@ class AssemblyOperations:
             y_m = self._units.to_meters(float(y), unit)
             z_m = self._units.to_meters(float(z), unit)
 
+            if not all(math.isfinite(v) for v in (x_m, y_m, z_m)):
+                return self._result(False, "Placement coordinates must be finite", SwErrors.swInvalidInput)
+
             # The document must be open in SOLIDWORKS before it can be
             # instanced; OpenDoc6 with a silent/read-only load keeps the UI
             # from stacking windows.
             assembly_title = str(com_get(doc, "GetTitle", default="") or "")
+            assembly_path = str(com_get(doc, "GetPathName", default="") or "")
             opened = self._preload_component_document(path, configuration)
             if opened and assembly_title:
                 # Opening the part makes it the active document; put the
                 # assembly back so AddComponent5 and later calls target it.
                 reactivated = self.activate_document(assembly_title)
                 doc, err = self._require_assembly()
-                if err:
+                if err or not reactivated.get("success"):
                     return self._result(False,
                         f"Preloaded {os.path.basename(path)} but the "
                         f"assembly '{assembly_title}' is no longer the "
                         f"active document ({reactivated.get('message')})",
                         SwErrors.swUnknownError)
+
+            doc, err = self._require_assembly()
+            if err:
+                return err
+            current_path = str(com_get(doc, "GetPathName", default="") or "")
+            current_title = str(com_get(doc, "GetTitle", default="") or "")
+            if (current_title != assembly_title or
+                    os.path.normcase(os.path.abspath(current_path)) != os.path.normcase(os.path.abspath(assembly_path))):
+                return self._result(False, "Active assembly identity changed during preload", SwErrors.swUnknownError)
 
             config_option = (SW_CONFIG_EXISTING_CONFIG if configuration
                              else SW_CONFIG_CURRENT_SELECTED)
@@ -435,7 +448,10 @@ class AssemblyOperations:
                     {"path": path, "configuration": configuration,
                      "components": new_names, "preloaded": opened})
 
-            instance_name = added[-1]
+            if len(added) != 1 or not added[0]:
+                return self._result(False, "Inserted component identity is ambiguous", SwErrors.swFeatureError,
+                                    {"added": added, "model_changed": True})
+            instance_name = added[0]
             resolved = self._find_component(doc, instance_name)
 
             fixed_state = None
@@ -446,8 +462,11 @@ class AssemblyOperations:
             info = (self._component_info(resolved) if resolved is not None
                     else {"name": instance_name, "path": path})
             info["preloaded"] = opened
-            if fixed_state is not None:
+            if fix:
                 info["fix_applied"] = fixed_state
+                if fixed_state is not True:
+                    return self._result(False, "Component inserted but requested fixed state was not verified",
+                                        SwErrors.swFeatureError, {"component": info, "model_changed": True})
 
             return self._result(True,
                 f"Inserted '{instance_name}' from {os.path.basename(path)}",
@@ -473,13 +492,12 @@ class AssemblyOperations:
                 specification.ReadOnly = True
                 if configuration:
                     specification.ConfigurationName = configuration
-                self._sw_app.OpenDoc7(specification)
-                return True
+                if self._sw_app.OpenDoc7(specification) is not None:
+                    return True
         except Exception as exc:
             logger.debug(f"OpenDoc7 preload failed: {exc}")
         try:
-            self._sw_app.OpenDoc6(path, doc_type, 1, configuration or "", 0, 0)
-            return True
+            return self._sw_app.OpenDoc6(path, doc_type, 1, configuration or "", 0, 0) is not None
         except Exception as exc:
             logger.debug(f"OpenDoc6 preload failed: {exc}")
         return False
