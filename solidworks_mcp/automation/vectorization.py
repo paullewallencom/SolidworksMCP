@@ -775,7 +775,8 @@ class ImageSketchOperations:
         mode = selection.get("mode", "largest_external_with_holes")
         if mode in {"largest_external_with_holes", "largest_external_only"}:
             roots = [i for i, loop in enumerate(loops) if loop["parent"] is None]
-            # The first area-sorted loop has no preceding parent candidate.
+            if not roots:
+                raise ValueError("No external contour found")
             root = max(roots, key=lambda i: loops[i]["area"])
 
             def descends(index, ancestor):
