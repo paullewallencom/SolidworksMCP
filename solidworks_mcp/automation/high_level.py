@@ -73,7 +73,9 @@ class HighLevelOperations:
                 "FEATURE_DEAD", f"Body '{body_name}' has no verified faces/bbox",
                 details={"body": record})
         bounds = [*bbox.get("min", []), *bbox.get("max", [])]
-        if len(bounds) != 6 or not all(math.isfinite(float(v)) for v in bounds):
+        if (len(bbox.get("min", [])) != 3 or len(bbox.get("max", [])) != 3 or
+                not all(math.isfinite(float(v)) for v in bounds) or
+                any(float(bounds[i]) > float(bounds[i + 3]) for i in range(3))):
             return self._error(
                 "FEATURE_DEAD", f"Body '{body_name}' bbox is invalid",
                 details={"body": record})
