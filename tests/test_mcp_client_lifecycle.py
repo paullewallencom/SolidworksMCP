@@ -239,3 +239,60 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.client.start()
         self.assertTrue(self.client.connected)
         self.assertIsNone(self.client.error)
+
+    async def test_shutdown_timeout_cancels_worker(self):
+        entered = asyncio.Event()
+        async def blocked(*args):
+            entered.set()
+            await asyncio.Event().wait()
+        self.session.call_tool.side_effect = blocked
+        await self.client.start()
+        active = asyncio.create_task(self.client.call_tool("active"))
+        await entered.wait()
+        original = asyncio.wait_for
+        async def fast_wait(awaitable, timeout):
+            return await original(awaitable, 0.01 if timeout == 15 else timeout)
+        with patch.object(mod.asyncio, "wait_for", fast_wait):
+            await self.client.stop()
+        self.assertIn("Verify document state", (await active).text)
+        self.assertIsNone(self.client._worker)
+
+    async def test_cancel_stop_propagates_and_retires_worker(self):
+        entered = asyncio.Event()
+        async def blocked(*args):
+            entered.set()
+            await asyncio.Event().wait()
+        self.session.call_tool.side_effect = blocked
+        await self.client.start()
+        active = asyncio.create_task(self.client.call_tool("active"))
+        await entered.wait()
+        stop = asyncio.create_task(self.client.stop())
+        await asyncio.sleep(0)
+        stop.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await stop
+        self.assertFalse((await active).ok)
+        self.assertIsNone(self.client._worker)
+
+    async def test_cancel_caller_then_worker(self):
+        entered = asyncio.Event()
+        async def blocked(*args):
+            entered.set()
+            await asyncio.Event().wait()
+        self.session.call_tool.side_effect = blocked
+        await self.client.start()
+        active = asyncio.create_task(self.client.call_tool("active"))
+        await entered.wait()
+        active.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await active
+        self.client._worker.cancel()
+        await asyncio.gather(self.client._worker, return_exceptions=True)
+        self.assertFalse(self.client.connected)
+
+    async def test_drain_cancelled_future(self):
+        future = asyncio.get_running_loop().create_future()
+        future.cancel()
+        self.client._queue.put_nowait(("read", {}, future, 1))
+        self.client._drain("closed")
+        self.assertTrue(future.cancelled())

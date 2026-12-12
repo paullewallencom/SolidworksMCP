@@ -252,6 +252,10 @@ class ChatAgent:
                         if result.get("is_error"):
                             turn_failed = True
             self.messages.append({"role": "user", "content": results})
+            if self._cancelled:
+                self._last_turn_failed = turn_failed
+                yield {"type": "cancelled"}
+                return
 
         self._last_turn_failed = True
         yield {"type": "error",
@@ -282,6 +286,14 @@ class ChatAgent:
             return None
         return None
 
+    @staticmethod
+    def _cancelled_tool(block):
+        message = "Turn cancelled before dispatch; this tool was not executed."
+        return ({"type": "tool_denied", "id": block.id, "name": block.name},
+                {"type": "tool_result", "tool_use_id": block.id,
+                 "content": [{"type": "text", "text": message}],
+                 "is_error": True})
+
     # --- tools -----------------------------------------------------------
     async def _run_tool(self, block: Any, settings):
         """
@@ -300,13 +312,17 @@ class ChatAgent:
         # interface. Registering it afterwards leaves a window in which an
         # answer arrives for a call the gate does not know about yet, and the
         # turn then waits for a decision that has already been made.
-        pending = self.gate.request(block.id, name, arguments) if needs \
+        pending = self.gate.request(block.id, name, arguments) if needs and not self._cancelled \
             else None
 
         yield ({"type": "tool_call", "id": block.id, "name": name,
                 "input": arguments, "risk": risk_level(name, arguments),
                 "needs_approval": needs},
                None)
+
+        if self._cancelled and pending is None:
+            yield self._cancelled_tool(block)
+            return
 
         if pending is not None:
             approved = await self.gate.wait(pending)
@@ -321,7 +337,14 @@ class ChatAgent:
                 return
             yield ({"type": "tool_approved", "id": block.id}, None)
 
+        if self._cancelled:
+            yield self._cancelled_tool(block)
+            return
+
         yield ({"type": "tool_running", "id": block.id, "name": name}, None)
+        if self._cancelled:
+            yield self._cancelled_tool(block)
+            return
         outcome = await self._mcp.call_tool(name, arguments)
 
         yield ({"type": "tool_result", "id": block.id, "name": name,

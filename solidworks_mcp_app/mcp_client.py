@@ -170,7 +170,7 @@ class SolidWorksMCPClient:
         except asyncio.CancelledError:
             # A cancelled worker is normal during startup teardown, but
             # cancellation of the caller must propagate.
-            if not worker.cancelled():
+            if asyncio.current_task().cancelling() or not worker.cancelled():
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
                 raise
