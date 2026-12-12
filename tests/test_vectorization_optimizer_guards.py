@@ -110,3 +110,22 @@ class VectorizationOptimizerGuards(unittest.TestCase):
             entities,error=self.sw._fit_loop_hybrid_primitives(self.points,.1,["arc"],10)
         self.assertEqual([e["type"] for e in entities],["arc","arc"])
         self.assertEqual(error,.01)
+
+    def test_reversed_contour_winding(self):
+        contour=np.array([[2,2],[2,5],[2,8],[5,8],[8,8],[8,5],[8,2],[5,2],[2,2]],dtype=float)
+        with patch("skimage.measure.find_contours",return_value=[contour]):
+            loops=self.sw._extract_topology(np.zeros((12,12),dtype=np.uint8),{"mode":"largest_external_only"},1.)
+        self.assertGreater(self.sw._signed_area(loops[0]["points"]),0.)
+
+    def test_stalled_spline_refinement(self):
+        points=np.column_stack([np.arange(20.),np.zeros(20)])
+        class StalledTree:
+            def __init__(self, data):
+                pass
+            def query(self, data):
+                return np.ones(len(data)),np.zeros(len(data),dtype=int)
+        with patch("scipy.spatial.cKDTree",StalledTree):
+            result=self.sw._regularized_spline(points,.01,max_fit_points=8,target_segment_length=100.)
+        self.assertEqual(len(result),4)
+        self.assertEqual(result[0],points[0].tolist())
+        self.assertEqual(result[-1],points[-1].tolist())
