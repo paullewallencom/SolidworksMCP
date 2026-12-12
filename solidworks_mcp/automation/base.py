@@ -156,6 +156,10 @@ class SolidWorksAutomation:
         if not mutating:
             return None
         ui = detect_modal_dialog()
+        if ui.get("state") == "UI_UNKNOWN":
+            self._runtime.increment("ui_blocks")
+            return self._error("UI_STATE_UNKNOWN", "Cannot verify SolidWorks UI readiness",
+                               stage="preflight", recoverable=True, details={"ui": ui})
         if ui.get("modal"):
             self._runtime.increment("ui_blocks")
             return self._error(
@@ -175,6 +179,11 @@ class SolidWorksAutomation:
         if not mutating:
             return result
         ui = detect_modal_dialog()
+        if ui.get("state") == "UI_UNKNOWN":
+            self._runtime.increment("ui_blocks")
+            return self._error("UI_STATE_UNKNOWN", "Cannot verify UI after operation",
+                               stage="postflight", recoverable=True,
+                               details={"ui": ui, "partial_result": result})
         if not ui.get("modal"):
             return result
         self._runtime.increment("ui_blocks")
