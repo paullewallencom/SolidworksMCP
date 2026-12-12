@@ -97,7 +97,8 @@ class ParametricExportGuards(unittest.TestCase):
         self.assertEqual(len(result["items"]),1)
 
     def test_discontinuous_nurbs_refinement_limit(self):
-        nurbs={"degree":1,"control_points":[[0,0],[1,0],[1,10],[2,10]],"knots":[0,0,.5,.5,1,1]}
+        # A discontinuity transverse to the incoming chord forces refinement.
+        nurbs={"degree":1,"control_points":[[0,0],[1e9,0],[1e9,1e9],[2e9,1e9]],"knots":[0,0,.5,.5,1,1]}
         with self.assertRaisesRegex(RuntimeError,"refinement depth"):
             self.sw._adaptive_nurbs_points(nurbs,1e-6)
 
