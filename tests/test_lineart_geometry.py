@@ -195,3 +195,34 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     la.vectorize_line_art(self.image, trace, validation)
             load.assert_not_called()
+
+
+class GraphTopologyRegressionTests(unittest.TestCase):
+    def test_disconnected_loop_and_open_chain(self):
+        s = np.zeros((24, 24), bool)
+        s[2:8, 2] = s[2:8, 7] = True
+        s[2, 2:8] = s[7, 2:8] = True
+        s[15, 3:19] = True
+        paths, report = la._graph_paths(s, 1, 10)
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(report["raw_paths"], 2)
+        self.assertEqual(sorted(p["length_px"] for p in paths), [15, 20])
+        self.assertEqual(sum(p["closed"] for p in paths), 1)
+
+    def test_junction_preserves_all_long_edges(self):
+        s = np.zeros((25, 25), bool)
+        s[12, 2:23] = True
+        s[2:13, 12] = True
+        paths, report = la._graph_paths(s, 3, 10)
+        self.assertEqual(len(paths), 3)
+        self.assertEqual(report["pruned_spurs"], 0)
+        self.assertEqual(sum(p["length_px"] for p in paths), 30)
+        self.assertTrue(all(not p["closed"] for p in paths))
+
+    def test_empty_contour_is_discarded(self):
+        mask = np.zeros((12, 12), bool)
+        contour = np.empty((0, 1, 2), dtype=np.int32)
+        with patch("cv2.findContours", return_value=([contour], None)):
+            paths, report = la._stroke_edge_paths(mask, "both", 1, 10)
+        self.assertEqual(paths, [])
+        self.assertEqual(report["discarded_short_paths"], 1)
