@@ -95,6 +95,10 @@ class ConfigPropertiesOperations:
     # ========================================================================
 
     def _custom_property_manager(self, doc, configuration: str = ""):
+        if configuration:
+            names = com_get(doc, "GetConfigurationNames", default=None)
+            if names is None or configuration not in names:
+                return None
         return com_get(doc.Extension, "CustomPropertyManager", configuration or "",
                        default=None)
 
@@ -177,9 +181,21 @@ class ConfigPropertiesOperations:
                 pass
             if type_key == "text":
                 mismatch = readback != value
+            elif type_key in ("number", "double"):
+                from decimal import Decimal, InvalidOperation
+                try:
+                    requested, stored = Decimal(str(value)), Decimal(str(readback))
+                    mismatch = not (requested.is_finite() and stored.is_finite() and requested == stored)
+                except InvalidOperation:
+                    mismatch = True
+            elif type_key == "yes_no":
+                aliases = {"yes": True, "true": True, "1": True,
+                           "no": False, "false": False, "0": False}
+                requested = aliases.get(str(value).strip().lower())
+                stored = aliases.get(str(readback).strip().lower())
+                mismatch = requested is None or stored is None or requested != stored
             else:
-                # Non-text values are normalised by SolidWorks (e.g.
-                # "5" -> "5.00", "true" -> "Yes"): only require presence.
+                # Date formatting is locale-dependent; retain presence check.
                 mismatch = not readback
             if mismatch:
                 return self._result(False,
@@ -220,7 +236,11 @@ class ConfigPropertiesOperations:
 
             # Delete2's return code is unreliable - verify by reading the
             # property list back instead of trusting it.
-            names_after = list(com_get(cpm, "GetNames", default=[]) or [])
+            try:
+                names_after = list(cpm.GetNames() or [])
+            except Exception:
+                return self._result(False, "Property deletion could not be verified",
+                    SwErrors.swUnknownError, {"name": name, "model_changed": None})
             if name in names_after:
                 return self._result(False,
                     f"Property '{name}' still present after Delete2",
