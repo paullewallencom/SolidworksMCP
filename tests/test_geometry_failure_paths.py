@@ -150,3 +150,33 @@ class FailureTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(result["data"]["segments_created"],3)
         self.assertTrue(any("restore AddToDB" in e for e in result["data"]["errors"]))
+
+    def test_selected_face_metadata_missing(self):
+        self.doc.SelectionManager = NS(GetSelectedObject6=lambda *args: None)
+        with patch.object(gp, "select_by_ray", return_value=True):
+            result = self.sw.select_face_by_ray([0,0,0],[1,0,0],mark=8)
+        self.assertTrue(result["success"])
+        self.assertIsNone(result["data"]["body_name"])
+        self.assertEqual(result["data"]["mark"],8)
+
+    def test_selected_face_without_body(self):
+        face = NS(GetBody=lambda: None)
+        self.doc.SelectionManager = NS(GetSelectedObject6=lambda *args: face)
+        with patch.object(gp, "select_by_ray", return_value=True):
+            result = self.sw.select_face_by_ray([0,0,0],[1,0,0],append=True)
+        self.assertTrue(result["success"])
+        self.assertIsNone(result["data"]["body_name"])
+        self.doc.ClearSelection2.assert_not_called()
+
+    def test_sketch_name_lookup_exception(self):
+        original = gp.com_get
+        def get(obj, name, *args, **kwargs):
+            if obj is self.sketch and name == "Name":
+                raise RuntimeError("name unavailable")
+            return original(obj, name, *args, **kwargs)
+        with patch.object(gp, "com_get", side_effect=get):
+            result = self.contour()
+        self.assertTrue(result["success"], result)
+        self.assertIsNone(result["data"]["sketch_name"])
+        self.assertEqual(result["data"]["segments_created"],3)
+        self.assertFalse(self.manager.AddToDB)
