@@ -255,23 +255,25 @@ def _find_sldworks_tlb():
     return None
 
 
-def get_typed_module():
+def get_typed_module(*, retry=False):
     """
     Get the makepy-generated module for the SolidWorks type library,
     generating it once on first use. Returns None if generation failed
-    (callers must fall back to dynamic dispatch).
+    (callers must fall back to dynamic dispatch). Pass retry=True to
+    explicitly retry a cached initialization failure.
     """
     global _typed_module, _typed_module_error
     if _typed_module is not None:
         return _typed_module
-    if _typed_module_error is not None:
+    if _typed_module_error is not None and not retry:
         return None
 
     with _typed_module_lock:
         if _typed_module is not None:
             return _typed_module
-        if _typed_module_error is not None:
+        if _typed_module_error is not None and not retry:
             return None
+        _typed_module_error = None
         try:
             tlb_path = _find_sldworks_tlb()
             if not tlb_path:
@@ -298,18 +300,19 @@ def get_typed_module():
             return None
 
 
-def get_constants_module():
-    """Load the SolidWorks constants typelib (swconst.tlb) once."""
+def get_constants_module(*, retry=False):
+    """Load swconst.tlb once; retry=True permits retrying a cached failure."""
     global _constants_module, _constants_module_error
     if _constants_module is not None:
         return _constants_module
-    if _constants_module_error is not None:
+    if _constants_module_error is not None and not retry:
         return None
     with _constants_module_lock:
         if _constants_module is not None:
             return _constants_module
-        if _constants_module_error is not None:
+        if _constants_module_error is not None and not retry:
             return None
+        _constants_module_error = None
         try:
             candidates = []
             try:
