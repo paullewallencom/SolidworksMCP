@@ -353,3 +353,32 @@ class SolidWorksDiscoveryTests(unittest.TestCase):
             self.assertIsNone(Finder._find_from_registry())
         self.assertEqual(versions.call_count, 2)
         registry.QueryValueEx.assert_called_once_with("2026", "SolidWorks Exe")
+
+
+class ConstantContractTests(unittest.TestCase):
+    def test_standard_planes_are_ordered_and_independent(self):
+        from solidworks_mcp.constants import SwPlanes
+        expected = ["Front Plane", "Top Plane", "Right Plane"]
+        planes = SwPlanes.all()
+        self.assertEqual(planes, expected)
+        for short, full in zip(("FRONT", "TOP", "RIGHT"), expected):
+            self.assertEqual(SwPlanes.get(short), full)
+        planes.clear()
+        self.assertEqual(SwPlanes.all(), expected)
+
+    def test_native_part_extension_is_case_insensitive(self):
+        from solidworks_mcp.constants import SwFileTypes
+        for extension in (".sldprt", ".SLDPRT", ".SldPrt"):
+            self.assertTrue(SwFileTypes.is_valid_part(extension))
+        for extension in ("sldprt", ".sldasm", ".slddrw", ".prtdot", ""):
+            self.assertFalse(SwFileTypes.is_valid_part(extension))
+
+    def test_export_extension_allowlist(self):
+        from solidworks_mcp.constants import SwFileTypes
+        for extension in (".step", ".stp", ".stl", ".igs", ".x_t",
+                          ".dxf", ".dwg", ".pdf"):
+            with self.subTest(extension=extension):
+                self.assertTrue(SwFileTypes.is_valid_export(extension))
+                self.assertTrue(SwFileTypes.is_valid_export(extension.upper()))
+        for extension in (".sldprt", ".sldasm", ".slddrw", ".exe", "step", ""):
+            self.assertFalse(SwFileTypes.is_valid_export(extension))
