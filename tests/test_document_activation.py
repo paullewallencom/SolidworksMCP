@@ -16,7 +16,7 @@ class ActivateDocumentTests(unittest.TestCase):
                          GetNext=lambda: None)
         self.first.GetNext = lambda: self.second
         self.app = NS(GetFirstDocument=lambda: self.first, ActiveDoc=self.first)
-        self.sw.app = self.app
+        self.sw._sw_app = self.app
         def activate(title, silent, options, errors):
             self.app.ActiveDoc = self.second if title == "Wheel.SLDPRT" else self.first
         self.app.ActivateDoc3 = Mock(side_effect=activate)
@@ -25,7 +25,7 @@ class ActivateDocumentTests(unittest.TestCase):
         self.addCleanup(self.variant.stop)
 
     def test_not_connected(self):
-        self.sw.app = None
+        self.sw._sw_app = None
         self.assertFalse(self.sw.activate_document("Frame")["success"])
 
     def test_empty_title(self):
