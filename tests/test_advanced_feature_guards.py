@@ -234,3 +234,157 @@ class FeatureManagementGuardTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(len(result["data"]["auto_flags_attempts"]),8)
         self.assertEqual(result["data"]["auto_flags_attempts"][0]["merged_bodies"],["A"])
+
+
+class ScopedCutRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.sw = FakeSolidAutomation()
+        self.box = [0,0,0,0.01,0.02,0.03]
+        self.before = NS(Name="Rail",GetBodyBox=self.box)
+        self.after = []
+        self.cut_done = False
+        self.feat = NS(Name="Cut1",GetFaces=[NS(GetBox=self.box)])
+        self.conflict = None
+        self.fm = NS(FeatureCut4=self.create_cut)
+        self.sw._find_body = self.find_body
+        self.sw._get_solid_bodies = lambda d:self.after if self.cut_done else [self.before]
+        self.sw._find_feature = lambda d,n:self.conflict if n=="Rail" else None
+        for obj,name,value in [(af,"typed",self.fm),(self.sw,"ensure_features_not_frozen",{}),(self.sw,"_prepare_profile_selection",("Sketch1",None)),(self.sw,"_select_scope_bodies",None)]:
+            p = patch.object(obj,name,return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def create_cut(self,*args):
+        self.cut_done = True
+        return self.feat
+
+    def find_body(self,doc,name):
+        bodies = self.after if self.cut_done else [self.before]
+        return next((b for b in bodies if b.Name==name),None)
+
+    def cut(self,**kwargs):
+        return self.sw.advanced_cut(scope_bodies=["Rail"],**kwargs)
+
+    def assert_restore_failure(self,reason):
+        result = self.cut()
+        self.assertFalse(result["success"],result)
+        self.assertEqual(result["data"]["scope_name_restore_failures"][0]["reason"],reason)
+        self.assertTrue(result["data"]["feature_deleted"])
+        self.assertEqual(self.sw.deleted_features,["Cut1"])
+        return result
+
+    def test_body_already_named(self):
+        self.after = [NS(Name="Rail",GetBodyBox=self.box)]
+        result = self.cut()
+        self.assertTrue(result["success"],result)
+        self.assertEqual(result["data"]["scope_name_restorations"],[])
+
+    def test_body_missing(self):
+        self.assert_restore_failure("post_cut_body_not_found")
+
+    def test_body_without_bbox(self):
+        self.after = [NS(Name="New",GetBodyBox=None)]
+        self.assert_restore_failure("post_cut_body_match_is_ambiguous")
+
+    def test_body_equal_distance(self):
+        self.after = [NS(Name=n,GetBodyBox=self.box) for n in ("A","B")]
+        self.assert_restore_failure("post_cut_body_match_is_ambiguous")
+
+    def test_body_mixed_measurable_candidates(self):
+        self.after = [NS(Name="A",GetBodyBox=self.box),NS(Name="B",GetBodyBox=None)]
+        self.assert_restore_failure("post_cut_body_match_is_ambiguous")
+
+    def test_body_unique_best_match(self):
+        best = NS(Name="A",GetBodyBox=self.box)
+        other = NS(Name="B",GetBodyBox=[1,1,1,2,2,2])
+        self.after = [other,best]
+        result = self.cut()
+        self.assertTrue(result["success"],result)
+        self.assertEqual(best.Name,"Rail")
+        self.assertEqual(other.Name,"B")
+
+    def readonly_body(self,raises=False):
+        box = self.box
+        class Body:
+            GetBodyBox = box
+            @property
+            def Name(self):
+                return "New"
+            @Name.setter
+            def Name(self,value):
+                if raises:
+                    raise RuntimeError("rename denied")
+        return Body()
+
+    def test_body_rename_exception(self):
+        self.after = [self.readonly_body(True)]
+        self.assert_restore_failure("rename denied")
+
+    def test_body_rename_silent_rejection(self):
+        self.after = [self.readonly_body()]
+        self.assert_restore_failure("rename_did_not_stick")
+
+    def test_blocking_feature_rename_rejected(self):
+        self.after = [self.readonly_body()]
+        self.conflict = NS(Name="Rail")
+        self.sw._rename_feature_safe = lambda *a:("Rail","denied")
+        self.assert_restore_failure("blocking_feature_rename_failed")
+
+    def test_body_rename_still_rejected_after_collision(self):
+        self.after = [self.readonly_body()]
+        self.conflict = NS(Name="Rail")
+        result = self.assert_restore_failure("rename_did_not_stick_after_feature_collision_resolution")
+        self.assertEqual(self.conflict.Name,"Rail")
+        self.assertEqual(result["data"]["scope_feature_rename_rollback_failures"],[])
+
+    def test_body_disappears_after_collision(self):
+        self.after = [self.readonly_body()]
+        self.conflict = NS(Name="Rail")
+        def rename(doc,feat,name):
+            feat.Name = name
+            self.after = []
+            return name,None
+        self.sw._rename_feature_safe = rename
+        self.assert_restore_failure("post_cut_body_not_found")
+        self.assertEqual(self.conflict.Name,"Rail")
+
+    def test_second_body_rename_raises(self):
+        self.after = [self.readonly_body()]
+        self.conflict = NS(Name="Rail")
+        def rename(doc,feat,name):
+            feat.Name = name
+            self.after = [self.readonly_body(True)]
+            return name,None
+        self.sw._rename_feature_safe = rename
+        self.assert_restore_failure("rename denied")
+
+    def test_feature_rollback_raises(self):
+        class Conflict:
+            name = "Rail"
+            @property
+            def Name(self):
+                return self.name
+            @Name.setter
+            def Name(self,value):
+                if value=="Rail":
+                    raise RuntimeError("rollback denied")
+                self.name = value
+        self.conflict = Conflict()
+        self.after = [self.readonly_body()]
+        result = self.assert_restore_failure("rename_did_not_stick_after_feature_collision_resolution")
+        self.assertEqual(result["data"]["scope_feature_rename_rollback_failures"][0]["reason"],"rollback denied")
+
+    def test_feature_rollback_silently_rejected(self):
+        class Conflict:
+            name = "Rail"
+            @property
+            def Name(self):
+                return self.name
+            @Name.setter
+            def Name(self,value):
+                if value!="Rail":
+                    self.name = value
+        self.conflict = Conflict()
+        self.after = [self.readonly_body()]
+        result = self.assert_restore_failure("rename_did_not_stick_after_feature_collision_resolution")
+        self.assertEqual(result["data"]["scope_feature_rename_rollback_failures"][0]["reason"],"rename_did_not_stick")
