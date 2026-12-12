@@ -58,7 +58,7 @@ class GeometryProbeOperations:
         # Hit point
         try:
             pt = com_get(sel_mgr, "GetSelectionPoint2", 1, -1, default=None)
-            if pt and len(pt) >= 3:
+            if pt and len(pt) >= 3 and all(math.isfinite(float(v)) for v in pt[:3]):
                 hit["point_m"] = (pt[0], pt[1], pt[2])
         except Exception as e:
             logger.debug(f"GetSelectionPoint2 failed: {e}")
@@ -450,15 +450,20 @@ class GeometryProbeOperations:
             if sketch is None:
                 return None
             contours = com_get(sketch, "GetSketchContours", default=None)
+            if contours is None:
+                return None
             if not contours:
                 return 0
             closed = 0
             for c in contours:
                 try:
-                    if bool(com_get(c, "IsClosed", default=True)):
+                    state = com_get(c, "IsClosed", default=None)
+                    if state is None:
+                        return None
+                    if bool(state):
                         closed += 1
                 except Exception:
-                    closed += 1
+                    return None
             return closed
         except Exception as e:
             logger.debug(f"GetSketchContours failed: {e}")
@@ -540,6 +545,9 @@ class GeometryProbeOperations:
                     {"created_sketch": created_sketch,
                      "orientation": orientation_before.get(
                          "data", orientation_before)})
+
+            if sk_mgr.ActiveSketch is None:
+                return self._result(False, "Sketch activation failed", SwErrors.swSketchError)
 
             # Model -> sketch transform
             xform = self._get_sketch_transform_data(doc)
@@ -668,6 +676,10 @@ class GeometryProbeOperations:
                         f"closed: {len(open_pts)} open endpoint(s) at "
                         f"{open_pts[:4]}. Fix the segment chain (or pass "
                         f"close=false for an intentional partial chain).",
+                        SwErrors.swSketchError, data)
+                if closed_contours is None:
+                    return self._result(False,
+                        "Contour drawn but closure could not be verified",
                         SwErrors.swSketchError, data)
                 if closed_contours == 0:
                     return self._result(False,
