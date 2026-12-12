@@ -1324,8 +1324,16 @@ class ParametricSketchOperations:
     def _point_coords(self, point, unit):
         if point is None:
             return None
-        values = [float(com_get(point, axis, default=0.0))
-                  for axis in ("X", "Y", "Z")]
+        raw = [com_get(point, axis, default=None)
+               for axis in ("X", "Y", "Z")]
+        if any(value is None for value in raw):
+            return None
+        try:
+            values = [float(value) for value in raw]
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not all(math.isfinite(value) for value in values):
+            return None
         return [self._units.from_meters(value, unit) for value in values]
 
     def _segment_type(self, segment):
