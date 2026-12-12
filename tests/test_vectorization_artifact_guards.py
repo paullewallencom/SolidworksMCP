@@ -117,3 +117,41 @@ class VectorizationArtifactGuards(unittest.TestCase):
             result=self.sw.commit_vector_analysis(analysis,"Sketch1",budget={"max_elapsed_sec":10.})
         self.assertFalse(result["success"])
         rollback.assert_called_once_with("Sketch1")
+
+    def test_reverse_raster_write_failure(self):
+        reference=Path(self.path).with_name("reference.png")
+        Image.fromarray(self.mask).save(reference)
+        payload={"reference_raster":str(reference),"image_shape":[100,100],
+                 "source":self.path,"scale_mm_per_px":.1}
+        roundtrip={"expected_entities":1,"exported_entities":1,"sampled_entities":1,
+                   "missing_entity_ids":[],"extra_entity_ids":[],"metadata_mismatches":[]}
+        with patch.object(self.sw,"_load_geometry_payload",return_value=({},{"entities":[]})),patch.object(self.sw,"_rasterize_committed_geometry",return_value=(self.mask,roundtrip)),patch.object(self.sw,"_save_overlay"),patch("cv2.imwrite",return_value=False):
+            result=self.sw._validate_committed_geometry("Sketch1",payload,self.path,{})
+        self.assertFalse(result["pass"])
+        self.assertIn("Could not save",result["error"])
+
+    def test_reverse_raster_line_metrics(self):
+        reference=Path(self.path).with_name("reference.png")
+        Image.fromarray(self.mask).save(reference)
+        payload={"reference_raster":str(reference),"image_shape":[100,100],
+                 "source":self.path,"scale_mm_per_px":.1,"trace":{"mode":"stroke_edges"}}
+        roundtrip={"expected_entities":1,"exported_entities":1,"sampled_entities":1,
+                   "missing_entity_ids":[],"extra_entity_ids":[],"metadata_mismatches":[]}
+        with patch.object(self.sw,"_load_geometry_payload",return_value=({},{"entities":[]})),patch.object(self.sw,"_rasterize_committed_geometry",return_value=(self.mask,roundtrip)),patch.object(self.sw,"_save_overlay"):
+            result=self.sw._validate_committed_geometry("Sketch1",payload,self.path,{})
+        self.assertTrue(result["pass"],result)
+        self.assertEqual(result["metrics"]["balanced_support"],1.)
+
+    def test_lineart_control_budget(self):
+        path={"points":[[20,20],[80,20]],"role":"stroke","closed":False,"length_px":60.}
+        result=SimpleNamespace(reference=self.mask,paths=[path],confidence=1.)
+        entity={"type":"b_spline","control_points":[[0,0],[1,0],[2,0],[3,0]],"fit_error_mm":0.}
+        with patch("solidworks_mcp.automation.lineart_vectorization.vectorize_line_art",return_value=result),patch.object(self.sw,"_fit_open_path_hybrid",return_value=([entity],0.)):
+            response=self.sw.image_to_sketch(self.path,"Sketch1",trace={"mode":"stroke_edges"},calibration={"mode":"mm_per_pixel","value":.1},approximation={"max_total_control_points":1},commit={"mode":"analyze_only"})
+        self.assertFalse(response["success"])
+        self.assertIn("budget",response["message"])
+
+    def test_guided_components_topology(self):
+        with patch.object(self.sw,"_extract_topology",wraps=self.sw._extract_topology) as extract:
+            self.analyze(trace={"backend":"deep","mode":"guided_components"})
+        self.assertEqual(extract.call_args.args[1]["mode"],"all_region_boundaries")
