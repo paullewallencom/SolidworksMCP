@@ -225,6 +225,9 @@ def _model_consensus(rgb_bgr, trace, bundle):
     roi = _roi_mask(rgb_bgr.shape[:2], trace)
     dexi_probability = _infer(rgb_bgr, "dexined", bundle)
     teed_probability = _infer(rgb_bgr, "teed", bundle)
+    for probability in (dexi_probability, teed_probability):
+        if probability.shape != roi.shape or not np.isfinite(probability).all() or np.any((probability < 0) | (probability > 1)):
+            raise RuntimeError("Invalid line-art model probability map")
     dexi_band = (dexi_probability >= dexi_threshold) & roi
     teed_band = (teed_probability >= teed_threshold) & roi
     dexi_skeleton = skeletonize(dexi_band)
@@ -578,6 +581,19 @@ def vectorize_line_art(rgb_bgr, trace: Optional[Dict[str, Any]] = None,
         "stability_perturbations", ["jpeg_q90", "resample_75", "gamma_108"])
     if not isinstance(perturbation_names, (list, tuple)) or not perturbation_names:
         raise ValueError("At least one stability perturbation is required")
+    for key, default in (("min_path_model_support", 0.70),
+                         ("min_path_stability_support", 0.80),
+                         ("min_model_consensus", 0.90),
+                         ("max_rejected_length_ratio", 0.10)):
+        value = float(validation.get(key, default))
+        if not 0 <= value <= 1:
+            raise ValueError(f"validation.{key} must be within [0, 1]")
+    for key, default in (("line_stability_radius_px", 2.0),
+                         ("max_model_consensus_p95_px", 3.0),
+                         ("min_line_gradient_median", 40.0)):
+        value = float(validation.get(key, default))
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"validation.{key} must be finite and nonnegative")
     bundle = _load_models()
     consensus, model_report = _model_consensus(rgb_bgr, trace, bundle)
 
