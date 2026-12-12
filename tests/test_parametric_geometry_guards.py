@@ -71,7 +71,7 @@ class ParametricGeometryGuards(unittest.TestCase):
     def test_invalid_circle_radius(self):
         self.manager.CreateCircle = Mock()
         for radius in (0, -1, float("nan"), float("inf")):
-            with self.subTest(radius=radius), self.assertRaisesRegex(ValueError, "finite and positive"):
+            with self.subTest(radius=radius), self.assertRaisesRegex(ValueError, "finite and positive" if radius in (0, -1) else "Value must be a finite number"):
                 self.sw._create_entity(self.doc, {"type":"circle","center":[0,0],"radius":radius}, "mm")
         self.manager.CreateCircle.assert_not_called()
 
