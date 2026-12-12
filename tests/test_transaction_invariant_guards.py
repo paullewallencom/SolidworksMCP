@@ -6,12 +6,12 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from solidworks_mcp.automation import transactions as tx
-from test_transaction_safety import TransactionSafetyTests
+import test_transaction_safety
 
 
 class TransactionInvariantGuards(unittest.TestCase):
     def setUp(self):
-        fixture = TransactionSafetyTests()
+        fixture = test_transaction_safety.TransactionSafetyTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.sw = fixture.sw
@@ -75,3 +75,25 @@ class TransactionInvariantGuards(unittest.TestCase):
                      save_path="C:/parts/test.SLDPRT"),error)
         self.sw._create_checkpoint.assert_not_called()
         self.sw._call_operation.assert_not_called()
+
+
+    def test_save_before_success(self):
+        result = self.sw.run_transaction("test", [], save_policy={"save_before":True})
+        self.assertTrue(result["success"])
+        self.assertEqual(self.sw.save_document.call_count, 2)
+        self.sw._create_checkpoint.assert_called_once()
+
+    def test_retention_policy_forwarded(self):
+        result = self.sw.run_transaction("test", [], checkpoint={"mode":"copy"},
+                         save_policy={"keep_last_n_checkpoints":3})
+        self.assertTrue(result["success"])
+        self.assertEqual(self.sw._create_checkpoint.call_args.args[2],
+                         {"mode":"copy","keep_last_n":3})
+
+    def test_unsaved_document_saved_before_checkpoint(self):
+        self.sw._get_doc_path = Mock(side_effect=["", "C:/parts/test.SLDPRT"])
+        result = self.sw.run_transaction("test", [], save_path="C:/parts/test.SLDPRT")
+        self.assertTrue(result["success"])
+        self.assertEqual(self.sw.save_document.call_args_list[0].args,
+                         ("C:/parts/test.SLDPRT",))
+        self.sw._create_checkpoint.assert_called_once()
