@@ -2213,13 +2213,20 @@ class ImageSketchOperations:
                                     np.ones((3, 3), np.uint8)) > 0
         cand_edge = cv2.morphologyEx(cand.astype(np.uint8), cv2.MORPH_GRADIENT,
                                      np.ones((3, 3), np.uint8)) > 0
-        ref_field = distance_transform_edt(~ref_edge)
-        cand_field = distance_transform_edt(~cand_edge)
-        cand_to_ref = ref_field[cand_edge]
-        ref_to_cand = cand_field[ref_edge]
-        distances = np.concatenate([cand_to_ref, ref_to_cand]) * scale_mm_per_px
-        if not len(distances):
-            distances = np.asarray([float("inf")])
+        if ref_edge.any() and cand_edge.any():
+            ref_field = distance_transform_edt(~ref_edge)
+            cand_field = distance_transform_edt(~cand_edge)
+            cand_to_ref = ref_field[cand_edge]
+            ref_to_cand = cand_field[ref_edge]
+            distances = np.concatenate([cand_to_ref, ref_to_cand]) * scale_mm_per_px
+            mean_mm = float(np.mean(distances))
+            p95_mm = float(np.percentile(distances, 95))
+            max_mm = float(np.max(distances))
+        else:
+            # No correspondence exists if either boundary is absent.
+            # Do not interpolate an infinite sentinel or compute a
+            # distance transform to a nonexistent boundary.
+            mean_mm = p95_mm = max_mm = float("inf")
         ref_area = float(ref.sum()) * scale_mm_per_px ** 2
         cand_area = float(cand.sum()) * scale_mm_per_px ** 2
         ref_contours, _ = cv2.findContours(
@@ -2230,10 +2237,10 @@ class ImageSketchOperations:
                             for item in ref_contours) * scale_mm_per_px
         cand_perimeter = sum(cv2.arcLength(item, True)
                              for item in cand_contours) * scale_mm_per_px
-        return {"iou": float(iou), "mean_mm": float(np.mean(distances)),
-                "p95_mm": float(np.percentile(distances, 95)),
-                "hausdorff_mm": float(np.max(distances)),
-                "max_mm": float(np.max(distances)),
+        return {"iou": float(iou), "mean_mm": mean_mm,
+                "p95_mm": p95_mm,
+                "hausdorff_mm": max_mm,
+                "max_mm": max_mm,
                 "area_reference_mm2": ref_area,
                 "area_candidate_mm2": cand_area,
                 "area_delta_percent": (cand_area - ref_area) /
@@ -3584,11 +3591,35 @@ class ImageSketchOperations:
             return self._error(
                 "IMAGE_LOW_CONFIDENCE",
                 "No saved pixel-to-sketch calibration; provide transform.matrix")
-        matrix = np.asarray(matrix_value, dtype=float)
+        try:
+            matrix = np.asarray(matrix_value, dtype=float)
+        except (TypeError, ValueError, OverflowError):
+            return self._error("IMAGE_LOW_CONFIDENCE",
+                               "Transform must be a finite numeric 3x3 matrix")
+        if matrix.shape != (3, 3) or not np.isfinite(matrix).all():
+            return self._error("IMAGE_LOW_CONFIDENCE",
+                               "Transform must be a finite numeric 3x3 matrix")
+        # Validate calibration before segmentation, inverse use or
+        # rasterization. Convert floating-point faults into explicit failures
+        # rather than allowing invalid matrices or metrics to reach geometry.
+        try:
+            with np.errstate(invalid="raise", over="raise", divide="raise"):
+                scale = math.sqrt(abs(np.linalg.det(matrix[:2, :2])))
+                if not math.isfinite(scale) or scale <= 0.0:
+                    return self._error(
+                        "IMAGE_LOW_CONFIDENCE",
+                        "Transform has a singular or invalid metric scale")
+                inverse = np.linalg.inv(matrix)
+        except (FloatingPointError, np.linalg.LinAlgError):
+            return self._error(
+                "IMAGE_LOW_CONFIDENCE",
+                "Transform has a singular or invalid metric scale or inverse")
+        if not np.isfinite(inverse).all():
+            return self._error("IMAGE_LOW_CONFIDENCE",
+                               "Transform has a nonfinite inverse")
         rgb, reference_mask, segmentation_confidence, _ = self._reference_mask(
             reference_image, contour_selection, image_mode)
         sample_step = max(0.005, float(tolerance.get("sample_step_mm", 0.025)))
-        inverse = np.linalg.inv(matrix)
         line_mode = image_mode != "filled_silhouette"
         candidate, entity_pixels, rasterization = self._rasterize_sketch_geometry(
             geometry, inverse, reference_mask.shape, sample_step,
@@ -3596,10 +3627,6 @@ class ImageSketchOperations:
             supersample=max(2, int(tolerance.get("supersample", 4))))
         if not entity_pixels:
             return self._error("SKETCH_OPEN_CONTOUR", "Sketch has no contour samples")
-        scale = math.sqrt(abs(np.linalg.det(matrix[:2, :2])))
-        if not math.isfinite(scale) or scale <= 0.0:
-            return self._error("IMAGE_LOW_CONFIDENCE",
-                               "Transform has a singular or invalid metric scale")
         metrics = (self._line_metrics(reference_mask, candidate, scale,
                    support_radius_px=float(tolerance.get(
                        "line_support_radius_px", 1.5))) if line_mode else
