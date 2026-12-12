@@ -359,3 +359,62 @@ class ExportRecoveryTests(unittest.TestCase):
             result=self.sw._export_file_core(str(Path(tmp)/"x.step"))
         self.assertFalse(result["success"])
         self.assertIn("empty file",result["message"])
+
+
+class MoreFeatureCompletionTests(unittest.TestCase):
+    setUp=MoreFeatureRecoveryTests.setUp
+
+    def test_axis_without_entities(self):
+        self.doc.InsertAxis2=Mock()
+        result=self.sw.reference_axis([])
+        self.assertFalse(result["success"])
+        self.assertIn("No defining entities",result["message"])
+        self.doc.InsertAxis2.assert_not_called()
+
+    def test_axis_requested_name(self):
+        axis=NS(Name="Axis1",GetTypeName2="RefAxis")
+        self.doc.InsertAxis2=Mock(return_value=True)
+        self.doc.FeatureByPositionReverse=lambda i:axis
+        result=self.sw.reference_axis(["Front Plane"],feature_name="DriveAxis")
+        self.assertTrue(result["success"],result)
+        self.assertEqual(axis.Name,"DriveAxis")
+        self.assertEqual(result["data"]["feature_name"],"DriveAxis")
+
+    def test_chamfer_partial_selection_explicitly_allowed(self):
+        with patch.object(self.sw,"_select_entities_by_rays",return_value=(1,[1])):
+            result=self.sw.chamfer_edges(edge_rays=[{},{}],require_all_selections=False)
+        self.fm.InsertFeatureChamfer.assert_called_once()
+        self.assertTrue(result["success"],result)
+
+    def test_linear_verified_skips(self):
+        skips=[[1,0]]
+        verified={"verified":True,"requested":skips,"skipped_count":1,"error":None}
+        with patch.object(self.sw,"_select_direction",return_value=True),patch.object(self.sw,"_select_features",return_value=True),patch.object(self.sw,"_apply_skipped_instances",return_value=verified) as apply:
+            result=self.sw.linear_pattern(["Seed"],skip_instances=skips)
+        self.assertTrue(result["success"],result)
+        self.assertEqual(result["data"]["skipped_instances"],verified)
+        apply.assert_called_once()
+
+    def test_skipped_count_array_fallback(self):
+        definition=NS()
+        after=NS(SkippedItemArray=[1],GetSkippedItemCount=-1)
+        feat=NS(GetDefinition=definition,ModifyDefinition=Mock())
+        self.sw._find_feature=lambda *a:feat
+        with patch.object(mf,"typed",side_effect=[definition,after]),patch.object(mf.win32com.client,"VARIANT",side_effect=lambda t,v:NS(value=v)):
+            result=self.sw._apply_skipped_instances(self.doc,"Pattern",[[1,0]])
+        self.assertTrue(result["verified"],result)
+        self.assertEqual(result["skipped_count"],1)
+        self.assertEqual(definition.SkippedItemArray.value,[1,0])
+        feat.ModifyDefinition.assert_called_once()
+
+    def test_mirror_without_plane_or_ray(self):
+        result=self.sw.mirror_feature(seed_features=["Seed"])
+        self.assertFalse(result["success"])
+        self.assertIn("mirror plane/face",result["message"])
+        self.fm.InsertMirrorFeature2.assert_not_called()
+
+    def test_mark_selection_data_delegation(self):
+        marker=NS(Mark=4)
+        with patch("solidworks_mcp.automation.com_utils.create_select_data",return_value=marker) as create:
+            self.assertIs(self.sw._mark_seldata(self.doc,4),marker)
+        create.assert_called_once_with(self.doc,4)
