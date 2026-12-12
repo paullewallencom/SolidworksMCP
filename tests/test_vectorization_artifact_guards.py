@@ -77,3 +77,41 @@ class VectorizationArtifactGuards(unittest.TestCase):
         self.assertGreater(len(result),4)
         self.assertEqual(result[0],points[0].tolist())
         self.assertEqual(result[-1],points[-1].tolist())
+
+    def test_segmentation_artifacts_written(self):
+        result,_=self.analyze()
+        for suffix in ("alpha.png","trimap.png"):
+            self.assertTrue(Path(self.path).with_name("Sketch1."+suffix).is_file())
+
+    def test_binary_reference_raster(self):
+        self.mask=self.mask//255
+        result,_=self.analyze(quality={"backend":"deep","pass":True})
+        raster=Path(self.path).with_name("Sketch1.reference-mask.png")
+        self.assertTrue(raster.is_file())
+        self.assertEqual(np.asarray(Image.open(raster)).max(),255)
+
+    def test_force_commit_without_acknowledgment(self):
+        with patch.object(self.sw,"create_parametric_sketch") as create:
+            result,_=self.analyze(commit={"mode":"force_commit"})
+        create.assert_not_called()
+
+    def test_commit_creation_deadline(self):
+        import json
+        from unittest.mock import Mock
+        path=Path(self.path).with_suffix(".json")
+        path.write_text(json.dumps({"schema":"solidworks-mcp/image-vector/v1","validation_pass":True,"confidence":1.,"loops":[{"closed":False,"entities":[{**self.line,"id":"a"}]}]}),encoding="utf-8")
+        analysis={"success":True,"data":{"vector_json":str(path)}}
+        with patch.object(self.sw,"create_parametric_sketch",return_value={"success":True}),patch.object(self.sw,"_estimate_vector_commit_seconds",return_value=1.),patch.object(self.sw,"_rollback_named_sketch",return_value=True) as rollback,patch("solidworks_mcp.automation.vectorization.time.monotonic",side_effect=[0.,100.]):
+            result=self.sw.commit_vector_analysis(analysis,"Sketch1",budget={"max_elapsed_sec":10.})
+        self.assertFalse(result["success"])
+        rollback.assert_called_once_with("Sketch1")
+
+    def test_commit_verification_deadline(self):
+        import json
+        path=Path(self.path).with_suffix(".json")
+        path.write_text(json.dumps({"schema":"solidworks-mcp/image-vector/v1","validation_pass":True,"confidence":1.,"loops":[{"closed":False,"entities":[{**self.line,"id":"a"}]}]}),encoding="utf-8")
+        analysis={"success":True,"data":{"vector_json":str(path)}}
+        with patch.object(self.sw,"create_parametric_sketch",return_value={"success":True}),patch.object(self.sw,"_estimate_vector_commit_seconds",return_value=1.),patch.object(self.sw,"_validate_committed_geometry",return_value={"pass":True}),patch.object(self.sw,"_rollback_named_sketch",return_value=True) as rollback,patch("solidworks_mcp.automation.vectorization.time.monotonic",side_effect=[0.,2.,100.]):
+            result=self.sw.commit_vector_analysis(analysis,"Sketch1",budget={"max_elapsed_sec":10.})
+        self.assertFalse(result["success"])
+        rollback.assert_called_once_with("Sketch1")
