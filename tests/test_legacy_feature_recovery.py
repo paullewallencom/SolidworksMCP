@@ -151,3 +151,20 @@ class LegacyFeatureRecovery(unittest.TestCase):
     def test_sketch_manager_unavailable(self):
         del self.doc.SketchManager
         self.assertFalse(self.sw._get_sketch_info(self.doc)["has_active_sketch"])
+
+    def test_cut_null_primary_result(self):
+        self.fm.FeatureCut3.return_value=None
+        self.fm.FeatureCut4.return_value=object()
+        result=self.sw.cut_extrude(depth=12,unit="mm")
+        self.assertTrue(result["success"],result)
+        self.assertEqual(result["data"]["api_method"],"FeatureCut4")
+        self.fm.FeatureCut4.assert_called_once()
+        self.assertAlmostEqual(self.fm.FeatureCut4.call_args.args[5],.012)
+
+    def test_fillet_null_primary_result(self):
+        self.fm.FeatureFillet3.return_value=None
+        self.fm.SimpleFillet.return_value=object()
+        result=self.sw.fillet_edges(radius=3,unit="mm")
+        self.assertTrue(result["success"],result)
+        self.assertIn("SimpleFillet",result["message"])
+        self.fm.SimpleFillet.assert_called_once_with(.003,True,True,True)
