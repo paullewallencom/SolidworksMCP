@@ -171,3 +171,45 @@ class TypelibTests(unittest.TestCase):
     def test_modeler_unavailable(self):
         with patch.object(cu,"typed",return_value=None):
             self.assertIsNone(cu.get_modeler(object()))
+
+
+    def test_cache_rechecked_after_lock_acquisition(self):
+        from contextlib import contextmanager
+        for prefix, getter in (("typed", cu.get_typed_module),
+                               ("constants", cu.get_constants_module)):
+            for failed in (False, True):
+                with self.subTest(prefix=prefix, failed=failed):
+                    module_name = "_" + prefix + "_module"
+                    error_name = module_name + "_error"
+                    @contextmanager
+                    def acquired():
+                        setattr(cu, module_name, None if failed else self.module)
+                        setattr(cu, error_name, "other initializer failed" if failed else None)
+                        yield
+                    with patch.object(cu, module_name, None), patch.object(
+                            cu, error_name, None), patch.object(
+                            cu, module_name + "_lock", acquired()):
+                        self.assertIs(getter(), None if failed else self.module)
+                        self.assertEqual(getattr(cu, error_name),
+                                         "other initializer failed" if failed else None)
+        self.load.assert_not_called()
+        self.ensure.assert_not_called()
+
+    def test_constants_fallback_without_discovered_executable(self):
+        self.find.return_value = None
+        self.assertIs(cu.get_constants_module(), self.module)
+        self.load.assert_called_once_with(
+            r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\swconst.tlb")
+
+    def test_missing_selection_data(self):
+        doc = NS(SelectionManager=NS(CreateSelectData=lambda: None))
+        self.assertIsNone(cu.create_select_data(doc, 32))
+
+    def test_owner_chain_respects_depth_limit(self):
+        gui = NS(GetWindow=Mock(side_effect=lambda hwnd, flag: hwnd + 1))
+        self.assertEqual(cu._window_owner_chain(100, gui, limit=3),
+                         [101, 102, 103])
+        self.assertEqual(gui.GetWindow.call_count, 3)
+        gui.GetWindow.reset_mock()
+        self.assertEqual(cu._window_owner_chain(100, gui, limit=0), [])
+        gui.GetWindow.assert_not_called()
