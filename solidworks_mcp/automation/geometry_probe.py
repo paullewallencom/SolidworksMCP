@@ -59,8 +59,8 @@ class GeometryProbeOperations:
         """
         try:
             doc.ClearSelection2(True)
-        except Exception:
-            pass
+        except Exception as e:
+            raise RuntimeError("Could not clear selection before ray probe") from e
 
         if not select_by_ray(doc, origin_m, direction,
                              sel_type=sel_type, radius_m=radius_m):
@@ -361,8 +361,8 @@ class GeometryProbeOperations:
             if not append:
                 try:
                     doc.ClearSelection2(True)
-                except Exception:
-                    pass
+                except Exception as e:
+                    raise RuntimeError("Could not clear selection before face selection") from e
 
             ok = select_by_ray(doc, origin_m, direction_unit,
                                sel_type=int(SwSelectTypeCode.swSelFACES),
@@ -414,7 +414,12 @@ class GeometryProbeOperations:
             if xform is None:
                 return None
             data = com_get(xform, "ArrayData", default=None)
-            return list(data) if data else None
+            if data is None or len(data) != 16:
+                return None
+            values = [float(v) for v in data]
+            if not all(math.isfinite(v) for v in values) or values[12] == 0:
+                return None
+            return values
         except Exception as e:
             logger.debug(f"ModelToSketchTransform failed: {e}")
             return None
@@ -587,8 +592,9 @@ class GeometryProbeOperations:
             try:
                 old_add_to_db = sk_mgr.AddToDB
                 sk_mgr.AddToDB = bool(add_to_db)
-            except Exception:
-                pass
+            except Exception as e:
+                return self._result(False, f"Could not configure AddToDB: {e}",
+                                    SwErrors.swSketchError)
 
             created = 0
             errors = []
@@ -629,8 +635,8 @@ class GeometryProbeOperations:
                 if old_add_to_db is not None:
                     try:
                         sk_mgr.AddToDB = old_add_to_db
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        errors.append(f"Could not restore AddToDB: {e}")
 
             try:
                 doc.ClearSelection2(True)
