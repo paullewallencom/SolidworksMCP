@@ -245,7 +245,8 @@ class DrawingOperations:
                 return "", self._result(False,
                     f"Model file not found: {model_path}",
                     SwErrors.swFileNotFoundError)
-            self._preload_drawing_model(model_path)
+            if not self._preload_drawing_model(model_path):
+                return "", self._result(False, "Model preload failed", SwErrors.swFeatureError)
             return model_path, None
 
         for view in self._iter_views(doc, current_sheet_only=False):
@@ -270,13 +271,12 @@ class DrawingOperations:
             if specification is not None:
                 specification.Silent = True
                 specification.ReadOnly = True
-                self._sw_app.OpenDoc7(specification)
-                return True
+                if self._sw_app.OpenDoc7(specification) is not None:
+                    return True
         except Exception as exc:
             logger.debug(f"OpenDoc7 preload failed: {exc}")
         try:
-            self._sw_app.OpenDoc6(path, doc_type, 1, "", 0, 0)
-            return True
+            return self._sw_app.OpenDoc6(path, doc_type, 3, "", 0, 0) is not None
         except Exception as exc:
             logger.debug(f"OpenDoc6 preload failed: {exc}")
         return False
@@ -505,13 +505,19 @@ class DrawingOperations:
             if err:
                 return err
 
+            x_m = self._units.to_meters(float(x), unit)
+            y_m = self._units.to_meters(float(y), unit)
+            if not all(math.isfinite(v) for v in (x_m, y_m)):
+                return self._result(False, "View position must be finite", SwErrors.swInvalidInput)
+            if scale_numerator is not None or scale_denominator is not None:
+                if not all(v is not None and math.isfinite(float(v)) and float(v) > 0
+                           for v in (scale_numerator, scale_denominator)):
+                    return self._result(False, "Both scale values must be positive and finite", SwErrors.swInvalidInput)
             model_name, model_error = self._resolve_model_name(doc, model_path)
             if model_error:
                 return model_error
 
             before = set(self._sheet_view_names(doc))
-            x_m = self._units.to_meters(float(x), unit)
-            y_m = self._units.to_meters(float(y), unit)
 
             drawing = typed(doc, "IDrawingDoc") or doc
             api_error = None
@@ -533,9 +539,10 @@ class DrawingOperations:
                      "api_error": api_error, "views": after})
 
             view = self._find_view(doc, created[-1])
-            if scale_numerator and scale_denominator and view is not None:
-                self._apply_view_scale(view, scale_numerator,
-                                       scale_denominator)
+            if scale_numerator is not None or scale_denominator is not None:
+                if view is None or not self._apply_view_scale(view, scale_numerator, scale_denominator):
+                    return self._result(False, "View created but scale could not be verified",
+                        SwErrors.swFeatureError, {"model_changed": True, "views": created})
             if name and view is not None:
                 try:
                     view.Name = name
@@ -585,10 +592,9 @@ class DrawingOperations:
 
             after = self._sheet_view_names(doc)
             created = [n for n in after if n not in before]
-            if not created:
+            if len(created) != 3:
                 return self._result(False,
-                    "Standard views were not created. The model may not be "
-                    "loaded.", SwErrors.swFeatureError,
+                    "Standard views were not created completely.", SwErrors.swFeatureError,
                     {"model": model_name, "api_error": api_error,
                      "views": after})
 
@@ -606,13 +612,16 @@ class DrawingOperations:
                           denominator: float) -> bool:
         """Set a view's own scale and confirm it took effect."""
         try:
+            numerator, denominator = float(numerator), float(denominator)
+            if not all(math.isfinite(v) and v > 0 for v in (numerator, denominator)):
+                return False
             view.UseSheetScale = False
             view.ScaleRatio = [float(numerator), float(denominator)]
         except Exception as exc:
             logger.debug(f"view scale failed: {exc}")
             return False
         ratio = com_get(view, "ScaleRatio", default=None)
-        if not ratio:
+        if not ratio or len(ratio) != 2 or com_get(view, "UseSheetScale", default=None) != False:
             return False
         return (abs(float(ratio[0]) - float(numerator)) < 1e-9 and
                 abs(float(ratio[1]) - float(denominator)) < 1e-9)
