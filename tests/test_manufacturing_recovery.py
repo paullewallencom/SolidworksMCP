@@ -202,3 +202,22 @@ class ManufacturingRecoveryTests(unittest.TestCase):
         self.sw._activate_document.side_effect=RuntimeError("restore")
         self.assertFalse(self.sw.export_manufacturing_package(str(self.root))["success"])
         self.sw._activate_document.assert_called_once_with(str(self.source))
+
+
+    def test_package_explicit_empty_formats(self):
+        self.package_setup()
+        result=self.sw.export_manufacturing_package(str(self.root),formats=[])
+        self.assertFalse(result["success"])
+        self.assertIn("formats must not be empty",result["message"])
+        self.sw.export_file.assert_not_called()
+
+    def test_package_preserves_already_open_drawing(self):
+        self.package_setup()
+        drawing=str(self.root/"Part.SLDDRW")
+        self.sw._sibling_drawing.return_value=drawing
+        self.sw._activate_document.return_value=(self.doc,False,None)
+        self.sw._export_drawing=Mock(return_value=[])
+        result=self.sw.export_manufacturing_package(str(self.root),formats=["pdf"])
+        self.assertEqual(result["data"]["items"][0]["drawing"],drawing)
+        self.sw._export_drawing.assert_called_once()
+        self.sw._close_document_by_path.assert_not_called()
