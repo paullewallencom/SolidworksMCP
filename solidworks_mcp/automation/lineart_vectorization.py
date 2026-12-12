@@ -229,6 +229,8 @@ def _model_consensus(rgb_bgr, trace, bundle):
     teed_band = (teed_probability >= teed_threshold) & roi
     dexi_skeleton = skeletonize(dexi_band)
     teed_skeleton = skeletonize(teed_band)
+    if not dexi_skeleton.any() or not teed_skeleton.any():
+        raise RuntimeError("Both line-art models must detect edges")
     distance_to_dexi = ndimage.distance_transform_edt(~dexi_skeleton)
     distance_to_teed = ndimage.distance_transform_edt(~teed_skeleton)
     dexi_support = float((distance_to_teed[dexi_skeleton] <= radius).mean())
@@ -282,6 +284,8 @@ def _skeleton_metrics(reference, candidate, radius):
     import numpy as np
     from scipy import ndimage
 
+    if not reference.any() or not candidate.any():
+        raise RuntimeError("Stability comparison requires two nonempty skeletons")
     distance_to_reference = ndimage.distance_transform_edt(~reference)
     distance_to_candidate = ndimage.distance_transform_edt(~candidate)
     reference_distances = distance_to_candidate[reference]
@@ -429,7 +433,7 @@ def _graph_paths(skeleton, min_length_px, max_paths):
     discarded = []
     for raw in raw_paths:
         points = [[float(column), float(row)] for row, column in raw]
-        closed = len(points) > 2 and math.dist(points[0], points[-1]) <= 1.5
+        closed = len(points) > 2 and raw[0] == raw[-1]
         length = _path_length(points)
         record = {"points": points, "closed": closed,
                   "length_px": length}
@@ -563,14 +567,19 @@ def vectorize_line_art(rgb_bgr, trace: Optional[Dict[str, Any]] = None,
     mode = trace.get("mode")
     if mode not in LINE_ART_MODES:
         raise ValueError(f"Unknown line-art mode '{mode}'")
-    bundle = _load_models()
-    consensus, model_report = _model_consensus(rgb_bgr, trace, bundle)
     min_length = float(trace.get("min_branch_length_px", 8.0))
     max_paths = int(trace.get("max_paths", 512))
-    if min_length < 1.0:
+    if not math.isfinite(min_length) or min_length < 1.0:
         raise ValueError("trace.min_branch_length_px must be >= 1")
     if not 1 <= max_paths <= 4096:
         raise ValueError("trace.max_paths must be within [1, 4096]")
+
+    perturbation_names = validation.get(
+        "stability_perturbations", ["jpeg_q90", "resample_75", "gamma_108"])
+    if not isinstance(perturbation_names, (list, tuple)) or not perturbation_names:
+        raise ValueError("At least one stability perturbation is required")
+    bundle = _load_models()
+    consensus, model_report = _model_consensus(rgb_bgr, trace, bundle)
 
     ink_threshold = None
     graph_report = {}
@@ -626,8 +635,6 @@ def vectorize_line_art(rgb_bgr, trace: Optional[Dict[str, Any]] = None,
         if not paths:
             raise RuntimeError(
                 "Every line-art path failed independent model support")
-    perturbation_names = validation.get(
-        "stability_perturbations", ["jpeg_q90", "resample_75", "gamma_108"])
     stability_radius = float(validation.get("line_stability_radius_px", 2.0))
     minimum_path_support = float(
         validation.get("min_path_stability_support", 0.80))
