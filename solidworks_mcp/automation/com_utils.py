@@ -573,6 +573,8 @@ def _detect_modal_dialog_fast():
             info["detected_at"] = time.time()
             info["owned_popup_hwnds"] = owned_popups
     except Exception as exc:
+        info["state"] = "UI_UNKNOWN"
+        info["inspection_error"] = str(exc)
         logger.debug(f"Fast modal dialog detection failed: {exc}")
     finally:
         info["scan_elapsed_ms"] = round(
@@ -659,15 +661,9 @@ def detect_modal_dialog(include_controls=True):
                 main = max(candidates, key=lambda w: _area(w[0]))
                 _SW_MAIN_WINDOW_CACHE.update({
                     "hwnd": int(main[0]), "pid": int(main[3])})
-            else:
-                # Fallback: title match (process query may have failed). It is
-                # deliberately not cached because identity was not verified.
-                for w in windows:
-                    if ("SOLIDWORKS" in w[2].upper() and
-                            w[1] != "#32770"):
-                        main = w
-                        break
         if main is None:
+            info["state"] = "UI_UNKNOWN"
+            info["inspection_error"] = "No verified SolidWorks main window"
             return info
 
         info["main_window"] = main[2]
@@ -728,6 +724,8 @@ def detect_modal_dialog(include_controls=True):
             info["state"] = ("UI_BLOCKED_KNOWN_DIALOG" if known
                              else "UI_BLOCKED_UNKNOWN_DIALOG")
     except Exception as e:
+        info["state"] = "UI_UNKNOWN"
+        info["inspection_error"] = str(e)
         logger.debug(f"Modal dialog detection failed: {e}")
     info["scan_elapsed_ms"] = round(
         (time.perf_counter() - scan_started) * 1000.0, 3)
