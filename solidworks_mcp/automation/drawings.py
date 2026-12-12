@@ -1447,7 +1447,8 @@ class DrawingOperations:
             if selected != len(points):
                 doc.ClearSelection2(True)
                 return self._result(False,
-                    "Not all points land on drawing edges",
+                    ("None of the points land on a drawing edge" if selected == 0
+                     else "Not all points land on drawing edges"),
                     SwErrors.swSelectionError, {"selected": selected, "requested": len(points)})
 
             before = self._sheet_annotation_count(doc)
