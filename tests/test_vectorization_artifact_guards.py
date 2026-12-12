@@ -155,3 +155,9 @@ class VectorizationArtifactGuards(unittest.TestCase):
         with patch.object(self.sw,"_extract_topology",wraps=self.sw._extract_topology) as extract:
             self.analyze(trace={"backend":"deep","mode":"guided_components"})
         self.assertEqual(extract.call_args.args[1]["mode"],"all_region_boundaries")
+
+    def test_classical_custom_trace_preserves_topology_selection(self):
+        with patch.object(self.sw,"_segment_image",return_value=(self.mask,1.,[])),patch.object(self.sw,"_extract_topology",wraps=self.sw._extract_topology) as extract:
+            result=self.sw.image_to_sketch(self.path,"Sketch1",trace={"backend":"classical","mode":"custom"},contour_selection={"mode":"largest_external_only"},calibration={"mode":"mm_per_pixel","value":.1},commit={"mode":"analyze_only"})
+        self.assertTrue(extract.called,result)
+        self.assertEqual(extract.call_args.args[1]["mode"],"largest_external_only")
