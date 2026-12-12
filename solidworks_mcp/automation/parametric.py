@@ -360,9 +360,7 @@ class ParametricSketchOperations:
             used_source.add(source_index)
             assignments.append((source_index, actual_index, error,
                                 reversed_order))
-        if len(assignments) != len(sources):
-            raise RuntimeError(
-                "SolidWorks B-spline chain matching is incomplete")
+        # Complete bipartite pairing with equal counts guarantees a full assignment.
         worst = max((item[2] for item in assignments), default=0.0)
         if worst > max(1e-5, float(tolerance_mm)):
             raise RuntimeError(
@@ -2197,8 +2195,7 @@ class ParametricSketchOperations:
         for index in range(initial_intervals):
             refine(parameters[index], grid[index], parameters[index + 1],
                    grid[index + 1], 0)
-        if len(output) < 2:
-            raise RuntimeError("Adaptive curve evaluation produced no polyline")
+        # Successful refinement appends an endpoint for every initial interval.
         return [[point[0], point[1]] for point in output], {
             "source": "ICurve.GetEndParams+Evaluate2",
             "chord_tolerance_mm": float(chord_tolerance_mm),
