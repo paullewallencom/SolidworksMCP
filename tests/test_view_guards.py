@@ -206,3 +206,160 @@ class ViewGuardTests(unittest.TestCase):
                 self.assertEqual(image.mode,"RGB")
                 self.assertEqual(image.size,(20,15))
             grab.assert_called_once_with(bbox=(10,20,50,50),all_screens=True)
+
+
+    def test_frame_discovery_filters_windows(self):
+        import win32gui
+        import win32process
+        def enumerate_windows(cb,arg):
+            for hwnd in range(1,8):
+                cb(hwnd,arg)
+        def rect(hwnd):
+            if hwnd == 7:
+                raise RuntimeError("invalid handle")
+            return (0,0,hwnd*10,hwnd*10)
+        with patch.object(win32gui,"EnumWindows",side_effect=enumerate_windows),patch.object(win32gui,"IsWindowVisible",side_effect=lambda h:h!=1),patch.object(win32gui,"GetWindowText",side_effect=lambda h:"Other" if h==2 else "SOLIDWORKS"),patch.object(win32process,"GetWindowThreadProcessId",side_effect=lambda h:(0,h)),patch.object(vw,"_exe_name_for_pid",side_effect=lambda h:"other.exe" if h==3 else "sldworks.exe"),patch.object(win32gui,"GetWindowRect",side_effect=rect):
+            self.assertEqual(self.sw._find_sw_frame_window(),6)
+
+    def test_frame_discovery_exception(self):
+        import win32gui
+        with patch.object(win32gui,"EnumWindows",side_effect=RuntimeError("COM")):
+            self.assertIsNone(self.sw._find_sw_frame_window())
+
+    def test_viewport_discovery_exception(self):
+        import win32gui
+        with patch.object(win32gui,"GetWindowRect",side_effect=RuntimeError("COM")):
+            self.assertIsNone(self.sw._sw_viewport_screen_rect(1))
+
+    def test_viewport_capture_rgba_jpeg(self):
+        from PIL import Image
+        self.sw._find_sw_frame_window = lambda:1
+        self.sw._sw_viewport_screen_rect = lambda h:[0,0,40,30]
+        self.sw._bring_sw_to_front = Mock()
+        self.sw._check_frame_readability = lambda p:None
+        with tempfile.TemporaryDirectory() as tmp,patch("PIL.ImageGrab.grab",return_value=Image.new("RGBA",(40,30))):
+            path = Path(tmp)/"nested"/"capture.jpg"
+            result = self.sw._capture_sw_viewport(str(path),False,None,None)
+            self.assertTrue(result["success"],result)
+            with Image.open(path) as image:
+                self.assertEqual(image.mode,"RGB")
+                self.assertEqual(image.size,(40,30))
+
+    def test_viewport_capture_exception(self):
+        self.sw._find_sw_frame_window = lambda:1
+        self.sw._sw_viewport_screen_rect = lambda h:[0,0,40,30]
+        self.sw._bring_sw_to_front = Mock()
+        with patch("PIL.ImageGrab.grab",side_effect=RuntimeError("grab failed")):
+            self.assertFalse(self.sw._capture_sw_viewport("unused.png",False,None,None)["success"])
+
+    def test_model_capture_creates_directory_and_converts_rgba(self):
+        from PIL import Image
+        def save(path,*args):
+            Image.new("RGBA",(40,30)).save(path)
+            return True
+        self.sw._check_frame_readability = lambda p:None
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"nested"/"capture.png"
+            result = self.sw._capture_model_image(NS(SaveAs3=save),str(path),True,20,20)
+            self.assertTrue(result["success"],result)
+            with Image.open(path) as image:
+                self.assertEqual(image.mode,"RGB")
+                self.assertEqual(image.size,(20,15))
+
+    def test_model_capture_compression_error(self):
+        def save(path,*args):
+            Path(path).write_bytes(b"invalid image")
+            return True
+        self.sw._check_frame_readability = lambda p:None
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.sw._capture_model_image(NS(SaveAs3=save),str(Path(tmp)/"capture.png"),True,None,None)
+        self.assertTrue(result["success"])
+        self.assertFalse(result["data"]["compressed"])
+
+    def test_model_capture_fallback_install_failure(self):
+        def save(path,*args):
+            Path(path).write_bytes(b"primary")
+            return True
+        def fallback(path,*args):
+            Path(path).write_bytes(b"fallback")
+            return {"success":True,"data":{"frame_unreadable":False}}
+        self.sw._check_frame_readability = lambda p:{"frame_unreadable":True}
+        self.sw._capture_sw_viewport = fallback
+        with tempfile.TemporaryDirectory() as tmp,patch.object(vw.os,"replace",side_effect=OSError("denied")):
+            path = Path(tmp)/"capture.png"
+            result = self.sw._capture_model_image(NS(SaveAs3=save),str(path),False,None,None)
+            self.assertEqual(path.read_bytes(),b"primary")
+            self.assertEqual(list(Path(tmp).iterdir()),[path])
+        self.assertTrue(result["data"]["frame_unreadable"])
+
+    def test_screenshot_redraw_and_fit_failures(self):
+        self.sw.doc = NS(ViewZoomtofit2=Mock(side_effect=RuntimeError("fit")),GraphicsRedraw2=Mock(side_effect=RuntimeError("redraw")))
+        self.sw._capture_model_image = Mock(return_value={"success":True})
+        self.assertTrue(self.sw.take_screenshot("unused.png")["success"])
+        self.sw._capture_model_image.assert_called_once()
+
+    def test_screenshot_capture_exception(self):
+        self.sw._capture_model_image = Mock(side_effect=RuntimeError("capture"))
+        self.assertFalse(self.sw.take_screenshot("unused.png")["success"])
+
+    def test_section_missing_plane(self):
+        self.sw._find_feature = lambda *a:None
+        self.assertFalse(self.sw.section_screenshot("unused.png",plane="Missing")["success"])
+
+    def test_section_orientation_failure(self):
+        self.sw._find_feature = lambda *a:NS()
+        self.sw.set_view_orientation = Mock(return_value={"success":False})
+        with patch.object(vw,"typed",return_value=NS()):
+            self.assertFalse(self.sw.section_screenshot("unused.png",plane="Custom",orientation="front")["success"])
+
+    def test_section_create_exception(self):
+        self.sw._find_feature = lambda *a:NS()
+        mgr = NS(CreateSectionViewData=Mock(side_effect=RuntimeError("create")))
+        with patch.object(vw,"typed",return_value=mgr):
+            result = self.sw.section_screenshot("unused.png",plane="Custom")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["data"]["api_error"],"create")
+
+    def test_section_keep_and_missing_zoom(self):
+        self.sw._find_feature = lambda *a:NS()
+        self.sw._collect_zoom_bbox_m = lambda *a:(None,"missing")
+        self.sw._capture_model_image = Mock(return_value={"success":True,"message":"captured"})
+        mgr = NS(CreateSectionViewData=NS,CreateSectionView=lambda d:True,RemoveSectionView=Mock())
+        with patch.object(vw,"typed",return_value=mgr):
+            result = self.sw.section_screenshot("unused.png",plane="Custom",keep_section=True,zoom_to_bodies=["missing"])
+        self.assertTrue(result["success"],result)
+        self.assertTrue(result["data"]["section_kept"])
+        mgr.RemoveSectionView.assert_not_called()
+
+    def test_section_capture_exception_still_cleans_up(self):
+        self.sw._find_feature = lambda *a:NS()
+        self.sw._capture_model_image = Mock(side_effect=RuntimeError("capture"))
+        mgr = NS(CreateSectionViewData=NS,CreateSectionView=lambda d:True,RemoveSectionView=Mock(),GetSectionViewData=lambda s:None)
+        with patch.object(vw,"typed",return_value=mgr),patch.object(vw.time,"sleep"):
+            result = self.sw.section_screenshot("unused.png",plane="Custom")
+        self.assertFalse(result["success"])
+        mgr.RemoveSectionView.assert_called_once()
+
+    def test_bring_window_to_front_by_handle(self):
+        import win32gui
+        with patch.object(win32gui,"ShowWindow") as show,patch.object(win32gui,"BringWindowToTop") as bring,patch.object(win32gui,"SetForegroundWindow") as foreground,patch.object(vw.time,"sleep"):
+            self.sw._bring_sw_to_front(0,0,hwnd=123)
+        show.assert_called_once()
+        bring.assert_called_once_with(123)
+        foreground.assert_called_once_with(123)
+
+    def test_bring_window_to_front_by_origin(self):
+        import win32gui
+        def enumerate_windows(cb,arg):
+            for hwnd in (1,2,3):
+                cb(hwnd,arg)
+        with patch.object(win32gui,"EnumWindows",side_effect=enumerate_windows),patch.object(win32gui,"IsWindowVisible",side_effect=lambda h:h!=1),patch.object(win32gui,"GetWindowRect",side_effect=[RuntimeError("invalid"),(10,20,100,100)]),patch.object(win32gui,"ShowWindow",side_effect=RuntimeError("denied")) as show,patch.object(vw.time,"sleep"):
+            self.sw._bring_sw_to_front(10,20)
+        self.assertEqual(show.call_args.args[0],3)
+
+    def test_window_capture_exception(self):
+        self.sw._sw_app = NS(FrameWidth=40,FrameHeight=30)
+        self.sw._bring_sw_to_front = Mock()
+        self.sw._find_sw_frame_window = lambda:None
+        with patch("PIL.ImageGrab.grab",side_effect=RuntimeError("grab failed")):
+            self.assertFalse(self.sw._capture_sw_window("unused.png",False,None,None)["success"])
