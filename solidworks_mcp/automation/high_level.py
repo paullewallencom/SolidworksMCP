@@ -1222,6 +1222,8 @@ print(json.dumps({"coordinates": list(offset.exterior.coords),
         }
         if kind == "hole_or_rib_array":
             pattern = parameters.pop("pattern", "linear")
+            if pattern not in ("linear", "circular"):
+                return self._error("INVALID_PLAN", "Unknown array pattern")
             operation = (self.circular_pattern if pattern == "circular"
                          else self.linear_pattern)
             return operation(**parameters)
@@ -1238,8 +1240,13 @@ print(json.dumps({"coordinates": list(offset.exterior.coords),
                                          "rollback_on_failure": True},
                 invariants=parameters.pop("invariants", None), **parameters)
         if kind == "capsule_profile":
-            width = float(parameters.pop("width"))
-            height = float(parameters.pop("height"))
+            try:
+                width = float(parameters.pop("width"))
+                height = float(parameters.pop("height"))
+            except (KeyError, TypeError, ValueError):
+                return self._error("INVALID_PLAN", "Capsule requires numeric width and height")
+            if not all(math.isfinite(v) and v > 0 for v in (width, height)):
+                return self._error("INVALID_PLAN", "Capsule dimensions must be finite and positive")
             radius = width / 2.0
             if height < width:
                 return self._error("SKETCH_OPEN_CONTOUR",
@@ -1262,6 +1269,8 @@ print(json.dumps({"coordinates": list(offset.exterior.coords),
                  "end": [radius, -half_straight], "radius": radius,
                  "direction": 1},
             ]
+            if height == width:
+                entities = [{"id": "circle", "type": "circle", "center": [0, 0], "radius": radius}]
             return self.create_parametric_sketch(
                 name=name, plane=parameters.pop("plane", "Front"),
                 unit=parameters.pop("unit", "mm"), entities=entities,
@@ -1737,6 +1746,8 @@ print(json.dumps({"coordinates": list(offset.exterior.coords),
             return self._error("INVALID_PLAN", str(exc))
         if len({os.path.normcase(path) for path in targets}) != len(targets):
             return self._error("INVALID_PLAN", "Export targets must be unique")
+        if any(os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(source_path)) for path in targets):
+            return self._error("INVALID_PLAN", "Export target must not overwrite source document")
         existing = [path for path in targets if os.path.exists(path)]
         if existing and not overwrite:
             return self._error(
@@ -1779,6 +1790,8 @@ print(json.dumps({"coordinates": list(offset.exterior.coords),
                 raise RuntimeError("Document has no solid bodies")
             if len({os.path.normcase(path) for path in targets}) != len(targets):
                 raise ValueError("Export targets must be unique")
+            if any(os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(source_path)) for path in targets):
+                raise ValueError("Export target must not overwrite source document")
             existing = [path for path in targets if os.path.exists(path)]
             if existing and not overwrite:
                 raise ValueError(
