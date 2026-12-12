@@ -552,3 +552,97 @@ class ViewGuardTests(unittest.TestCase):
             self.assertTrue(self.sw._capture_sw_window(str(path),False,None,None)["success"])
             with Image.open(path) as image:
                 self.assertEqual(image.format,"PNG")
+
+
+    def test_empty_image_histogram(self):
+        from PIL import Image
+        with patch("PIL.Image.open") as opened:
+            opened.return_value.__enter__.return_value.convert.return_value = Image.new("L",(0,0))
+            self.assertIsNone(self.sw._check_frame_readability("unused.png"))
+
+    def test_viewport_ignores_hidden_and_invalid_children(self):
+        import win32gui
+        self.sw._sw_app = NS(FrameWidth=800,FrameHeight=600)
+        def rect(h):
+            if h == 3:
+                raise RuntimeError("invalid")
+            return (0,0,800,600)
+        with patch.object(win32gui,"GetWindowRect",side_effect=rect),patch.object(win32gui,"EnumChildWindows",side_effect=lambda h,cb,items:[cb(c,items) for c in (2,3,4)]),patch.object(win32gui,"IsWindowVisible",side_effect=lambda h:h!=2),patch.object(win32gui,"GetClassName",return_value="swMdiClient"),patch.object(win32gui,"GetWindowText",return_value=""):
+            self.assertEqual(tuple(self.sw._sw_viewport_screen_rect(1)),(0,0,800,600))
+
+    def test_model_fallback_cleanup_failure(self):
+        def save(path,*args):
+            Path(path).write_bytes(b"primary")
+            return True
+        self.sw._check_frame_readability = lambda p:{"frame_unreadable":True}
+        self.sw._capture_sw_viewport = lambda *a:{"success":False,"message":"unavailable"}
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(vw.os,"remove",side_effect=OSError("denied")):
+                result = self.sw._capture_model_image(NS(SaveAs3=save),str(Path(tmp)/"capture.png"),False,None,None)
+            self.assertEqual(result["data"]["viewport_fallback_error"],"unavailable")
+
+    def test_section_missing_typed_manager(self):
+        self.sw._find_feature = lambda *a:NS()
+        with patch.object(vw,"typed",return_value=None):
+            result = self.sw.section_screenshot("unused.png",plane="Custom")
+        self.assertFalse(result["success"])
+        self.assertIn("IModelViewManager",result["message"])
+
+    def test_section_specific_plane_fallback(self):
+        specific = object()
+        feature = NS(GetSpecificFeature2=lambda:specific)
+        class SectionData:
+            @property
+            def FirstPlane(self):
+                return self.plane
+            @FirstPlane.setter
+            def FirstPlane(self,value):
+                if value is feature:
+                    raise RuntimeError("requires specific plane")
+                self.plane = value
+            @property
+            def GraphicsOnlySection(self):
+                return False
+            @GraphicsOnlySection.setter
+            def GraphicsOnlySection(self,value):
+                raise RuntimeError("unsupported")
+        data = SectionData()
+        self.sw._find_feature = lambda *a:feature
+        self.sw.set_view_orientation = Mock(return_value={"success":True})
+        self.sw._collect_zoom_bbox_m = lambda *a:(([0,0,0],[1,1,1]),None)
+        self.sw._apply_zoom_bbox_m = Mock()
+        self.sw._capture_model_image = Mock(return_value={"success":True,"message":"captured"})
+        mgr = NS(CreateSectionViewData=lambda:data,CreateSectionView=lambda d:True)
+        with patch.object(vw,"typed",return_value=mgr):
+            result = self.sw.section_screenshot("unused.png",plane="Custom",orientation="front",zoom_bbox={"min":[0,0,0],"max":[1,1,1]},keep_section=True)
+        self.assertTrue(result["success"],result)
+        self.assertIs(data.FirstPlane,specific)
+        self.sw._apply_zoom_bbox_m.assert_called_once_with(self.doc,[0,0,0],[1,1,1])
+
+    def test_section_specific_plane_unavailable(self):
+        class SectionData:
+            @property
+            def FirstPlane(self):
+                return None
+            @FirstPlane.setter
+            def FirstPlane(self,value):
+                raise RuntimeError("invalid plane")
+        self.sw._find_feature = lambda *a:NS()
+        mgr = NS(CreateSectionViewData=SectionData,CreateSectionView=Mock())
+        with patch.object(vw,"typed",return_value=mgr):
+            result = self.sw.section_screenshot("unused.png",plane="Custom")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["data"]["api_error"],"invalid plane")
+        mgr.CreateSectionView.assert_not_called()
+
+    def test_section_failed_capture_with_fit_disabled(self):
+        self.sw._find_feature = lambda *a:NS()
+        self.doc.ViewZoomtofit2 = Mock()
+        self.sw._capture_model_image = Mock(return_value={"success":False,"message":"capture failed"})
+        mgr = NS(CreateSectionViewData=NS,CreateSectionView=lambda d:True,RemoveSectionView=Mock(),GetSectionViewData=lambda s:None)
+        with patch.object(vw,"typed",return_value=mgr),patch.object(vw.time,"sleep"):
+            result = self.sw.section_screenshot("unused.png",plane="Custom",zoom_to_fit=False)
+        self.assertFalse(result["success"])
+        self.assertEqual(result["message"],"capture failed")
+        self.doc.ViewZoomtofit2.assert_not_called()
+        mgr.RemoveSectionView.assert_called_once()
