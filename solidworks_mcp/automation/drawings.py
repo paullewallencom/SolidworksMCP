@@ -990,6 +990,10 @@ class DrawingOperations:
             doc, err = self._require_drawing()
             if err:
                 return err
+            x_m = self._units.to_meters(float(x), unit)
+            y_m = self._units.to_meters(float(y), unit)
+            if not all(math.isfinite(v) for v in (x_m, y_m)):
+                return self._result(False, "Placement must be finite", SwErrors.swInvalidInput)
 
             key = (bom_type or "top_level_only").strip().lower()
             if key not in BOM_TYPES:
@@ -1015,8 +1019,6 @@ class DrawingOperations:
                 configuration = com_get(view, "ReferencedConfiguration",
                                         default="") or ""
 
-            x_m = self._units.to_meters(float(x), unit)
-            y_m = self._units.to_meters(float(y), unit)
 
             typed_view = typed(view, "IView") or view
             api_error = None
@@ -1074,6 +1076,8 @@ class DrawingOperations:
             x = self._units.to_meters(float(point[0]), unit)
             y = self._units.to_meters(float(point[1]), unit)
         except (TypeError, ValueError, IndexError):
+            return False
+        if not all(math.isfinite(v) for v in (x, y)):
             return False
         return bool(select_by_id2(doc, "", select_type or "EDGE", x, y, 0.0,
                                   bool(append), int(mark)))
@@ -1142,6 +1146,10 @@ class DrawingOperations:
             doc, err = self._require_drawing()
             if err:
                 return err
+            x_m = self._units.to_meters(float(x), unit)
+            y_m = self._units.to_meters(float(y), unit)
+            if not all(math.isfinite(v) for v in (x_m, y_m)):
+                return self._result(False, "Placement must be finite", SwErrors.swInvalidInput)
 
             key = (dimension_type or "smart").strip().lower()
             if key not in DIMENSION_METHODS:
@@ -1175,6 +1183,7 @@ class DrawingOperations:
                                             append=index > 0, unit=unit):
                     selected += 1
             if selected != len(entities):
+                doc.ClearSelection2(True)
                 return self._result(False,
                     f"Only {selected} of {len(entities)} entities could be "
                     "selected. The points must land on drawing geometry.",
@@ -1182,8 +1191,6 @@ class DrawingOperations:
                     {"selected": selected, "requested": len(entities)})
 
             before = self._sheet_annotation_count(doc)
-            x_m = self._units.to_meters(float(x), unit)
-            y_m = self._units.to_meters(float(y), unit)
 
             api_error = None
             try:
@@ -1231,6 +1238,10 @@ class DrawingOperations:
             doc, err = self._require_drawing()
             if err:
                 return err
+            x_m = self._units.to_meters(float(x), unit)
+            y_m = self._units.to_meters(float(y), unit)
+            if not all(math.isfinite(v) for v in (x_m, y_m)):
+                return self._result(False, "Placement must be finite", SwErrors.swInvalidInput)
             if not text:
                 return self._result(False, "text is required",
                                     SwErrors.swInvalidInput)
@@ -1267,8 +1278,6 @@ class DrawingOperations:
                     "The note was not created", SwErrors.swFeatureError,
                     {"api_error": api_error})
 
-            x_m = self._units.to_meters(float(x), unit)
-            y_m = self._units.to_meters(float(y), unit)
             annotation = com_get(note, "GetAnnotation", default=None)
             positioned = False
             if annotation is not None:
@@ -1281,6 +1290,9 @@ class DrawingOperations:
                     f"The note holds '{written}' rather than the requested "
                     "text", SwErrors.swUnknownError, {"text": written})
 
+            if not positioned or written is None:
+                return self._result(False, "Note created but placement or text could not be verified",
+                    SwErrors.swFeatureError, {"model_changed": True, "positioned": positioned, "text": written})
             com_get(doc, "EditRebuild3", default=False)
             return self._result(True, "Note inserted", SwErrors.swSuccess,
                 {"text": written if written is not None else text,
@@ -1432,10 +1444,11 @@ class DrawingOperations:
                 if self._select_sheet_point(doc, point, "EDGE",
                                             append=index > 0, unit=unit):
                     selected += 1
-            if selected == 0:
+            if selected != len(points):
+                doc.ClearSelection2(True)
                 return self._result(False,
-                    "None of the points land on a drawing edge",
-                    SwErrors.swSelectionError)
+                    "Not all points land on drawing edges",
+                    SwErrors.swSelectionError, {"selected": selected, "requested": len(points)})
 
             before = self._sheet_annotation_count(doc)
             drawing = typed(doc, "IDrawingDoc") or doc
