@@ -871,9 +871,7 @@ class ViewOperations:
                               max(border_x + 2, w - border_x),
                               max(border_y + 2, h - border_y)))
             cw, ch = central.size
-            if cw < 2 or ch < 2:
-                central = g
-                cw, ch = central.size
+            # The crop bounds above guarantee cw and ch are at least 2.
 
             # Pure-Pillow finite differences are intentional here. Importing
             # NumPy (or another native-DLL stack) lazily inside the connected
