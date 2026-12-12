@@ -73,3 +73,56 @@ class ClaudePermissionTests(unittest.IsolatedAsyncioTestCase):
                 await self.agent._ensure_client(settings, NS(level="none"))
         client.disconnect.assert_awaited_once()
         self.assertIsNone(self.agent._client)
+
+    async def test_retired_options_callback_denies(self):
+        settings = NS(model="test", system_prompt_extra="", cli_path="")
+        options = self.agent._options(settings, NS(level="low"))
+        self.agent.reset()
+        self.agent._cancelled = False
+        result = await options.can_use_tool(self.name, {}, self.context)
+        self.assertIsInstance(result, mod.PermissionResultDeny)
+        self.assertFalse(self.agent.gate.pending)
+
+    async def test_reset_at_effort_prevents_connection(self):
+        self.agent._settings = lambda: NS(auto_approve=False, effort="auto")
+        self.agent._ensure_client = AsyncMock()
+        turn = self.agent.run_turn("inspect")
+        self.assertEqual((await anext(turn))["type"], "effort")
+        self.agent.reset()
+        self.assertEqual((await anext(turn))["type"], "cancelled")
+        await turn.aclose()
+        self.agent._ensure_client.assert_not_awaited()
+        self.assertFalse(self.agent.busy)
+
+    async def test_abandoned_turn_start_closes_client(self):
+        self.agent._settings = lambda: NS(auto_approve=False, effort="auto")
+        client = NS(disconnect=AsyncMock(), query=AsyncMock())
+        self.agent._client = client
+        self.agent._ensure_client = AsyncMock(return_value=client)
+        turn = self.agent.run_turn("inspect")
+        await anext(turn)
+        self.assertEqual((await anext(turn))["type"], "turn_start")
+        await turn.aclose()
+        client.query.assert_not_awaited()
+        client.disconnect.assert_awaited_once()
+        self.assertIsNone(self.agent._events)
+        self.assertFalse(self.agent.busy)
+
+    async def test_startup_error_clears_queue(self):
+        self.agent._settings = lambda: NS(auto_approve=False, effort="auto")
+        self.agent._ensure_client = AsyncMock(side_effect=RuntimeError("startup"))
+        with self.assertLogs(mod.logger, level="ERROR"):
+            events = [e async for e in self.agent.run_turn("inspect")]
+        self.assertIn("startup", events[-1]["message"])
+        self.assertIsNone(self.agent._events)
+
+    async def test_reset_during_reader_drops_old_message(self):
+        self.agent._events = asyncio.Queue()
+        async def responses():
+            self.agent.reset()
+            yield object()
+        client = NS(query=AsyncMock(), receive_response=responses)
+        with patch.object(self.agent, "_translate") as translate:
+            await self.agent._read(client, "inspect")
+            translate.assert_not_called()
+        self.assertIsNone(await self.agent._events.get())

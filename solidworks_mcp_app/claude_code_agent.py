@@ -145,6 +145,7 @@ class ClaudeCodeAgent:
         self._tool_names: Dict[str, str] = {}
         self._busy = asyncio.Lock()
         self._cancelled = False
+        self._generation = 0
         self._turn_failed = False
         self._turns = 0
         self.rate_limit: Dict[str, Any] = {}
@@ -165,6 +166,7 @@ class ClaudeCodeAgent:
 
     def reset(self) -> None:
         """Forget the conversation. The next turn starts a new session."""
+        self._generation += 1
         self._cancelled = True
         self.gate.cancel_all(approved=False)
         self._session_id = None
@@ -189,6 +191,7 @@ class ClaudeCodeAgent:
             logger.debug("Disconnect failed", exc_info=True)
 
     async def stop(self) -> None:
+        self._generation += 1
         self._cancelled = True
         client, self._client = self._client, None
         self.gate.cancel_all(approved=False)
@@ -215,6 +218,12 @@ class ClaudeCodeAgent:
         if effort is None:
             thinking = {"type": "disabled"}
 
+        generation = self._generation
+        async def permission(name, arguments, context):
+            if generation != self._generation:
+                return PermissionResultDeny(message="Retired session. Do not run it again.")
+            return await self._can_use_tool(name, arguments, context)
+
         return ClaudeAgentOptions(
             model=settings.model or None,
             system_prompt=self._system_prompt(settings),
@@ -228,7 +237,7 @@ class ClaudeCodeAgent:
                 "command": self._server_command[0],
                 "args": self._server_command[1:],
             }},
-            can_use_tool=self._can_use_tool,
+            can_use_tool=permission,
             include_partial_messages=True,
             cwd=self._cwd,
             effort=effort,
@@ -262,8 +271,11 @@ class ClaudeCodeAgent:
         if self._client is not None and signature == self._options_key:
             return self._client
         if self._client is not None:
-            await self._close(self._client)
-            self._client = None
+            old, self._client = self._client, None
+            self._generation += 1
+            await self._close(old)
+            if self._cancelled:
+                raise RuntimeError("Turn cancelled during session replacement")
 
         client = ClaudeSDKClient(self._options(settings, decision))
         try:
@@ -346,7 +358,11 @@ class ClaudeCodeAgent:
             self._events = asyncio.Queue()
             try:
                 client = await self._ensure_client(settings, decision)
+            except asyncio.CancelledError:
+                self._events = None
+                raise
             except CLINotFoundError:
+                self._events = None
                 yield {"type": "error",
                        "message": (
                            "The Claude Code CLI was not found. Install it in "
@@ -358,14 +374,20 @@ class ClaudeCodeAgent:
                            "claude.exe is the one to have.")}
                 return
             except Exception as exc:  # noqa: BLE001 - reported to the window
+                self._events = None
                 logger.exception("Could not start the Claude Code session")
                 yield {"type": "error",
                        "message": f"{type(exc).__name__}: {exc}"}
                 return
 
-            yield {"type": "turn_start", "round": 1}
-            reader = asyncio.create_task(self._read(client, prompt))
+            reader = None
+            generation = self._generation
             try:
+                yield {"type": "turn_start", "round": 1}
+                if self._cancelled:
+                    yield {"type": "cancelled"}
+                    return
+                reader = asyncio.create_task(self._read(client, prompt))
                 while True:
                     event = await self._events.get()
                     if event is None:
@@ -373,18 +395,27 @@ class ClaudeCodeAgent:
                     yield event
             finally:
                 self.gate.cancel_all(approved=False)
-                if not reader.done():
+                if reader is None or not reader.done():
                     self._cancelled = True
-                    reader.cancel()
-                    await asyncio.gather(reader, return_exceptions=True)
+                    if reader is not None:
+                        reader.cancel()
+                        await asyncio.gather(reader, return_exceptions=True)
+                    if self._client is client:
+                        self._generation += 1
+                        self._client = None
+                        await self._close(client)
                 self._events = None
-                self._turns += 1
+                if generation == self._generation:
+                    self._turns += 1
 
     async def _read(self, client: ClaudeSDKClient, prompt: str) -> None:
         """Feed the message stream onto the queue until the turn ends."""
+        generation = self._generation
         try:
             await client.query(prompt)
             async for message in client.receive_response():
+                if generation != self._generation:
+                    break
                 for event in self._translate(message):
                     await self._events.put(event)
         except asyncio.CancelledError:

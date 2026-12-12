@@ -59,3 +59,7 @@ Batch 61 verified 3,110 tests, 96.74% coverage; API agent, settings and effort c
 ## Batch 62 corrective patch
 
 Windows ran 3,117 tests with one failure: the permission denial response lost its explicit do-not-repeat instruction. Restored that instruction without weakening the existing regression test. Measured coverage 96.77% is provisional until the suite passes; last green baseline Batch 61 (96.74%).
+
+## Batch 63 (pending Windows verification)
+
+Batch 62.1 verified 3,117 tests, 96.77% combined coverage. Added session generation guards, abandoned turn-start cleanup and startup queue cleanup. Retired callbacks already awaiting approval and asynchronous disconnect completion require further audit. Live SDK validation remains open.
