@@ -3,6 +3,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch, AsyncMock
 
 from solidworks_mcp import server
+from solidworks_mcp.automation.jobs import Job
 import test_server_dispatch as fixtures
 
 
@@ -105,7 +106,7 @@ class DiagnosticContracts(unittest.TestCase):
         self.assertEqual(result["data"]["result"], "42")
 
     def test_budget_without_elapsed_limit_preserves_watchdog(self):
-        with patch.object(server.job_manager, "submit", return_value=NS(id="job", status="pending")) as submit:
+        with patch.object(server.job_manager, "submit", return_value=Job("job", "pass")) as submit:
             result = server._execute_python_async("pass", {"max_runtime_sec": 7}, {"max_rebuilds": 2})
         self.assertTrue(result["success"])
         self.assertEqual(submit.call_args.kwargs["watchdog"], {"max_runtime_sec": 7})

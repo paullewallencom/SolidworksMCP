@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch, AsyncMock
 from solidworks_mcp import server
+from solidworks_mcp.automation.jobs import Job
 from test_server_dispatch import ServerDispatchTests
 
 
@@ -81,7 +82,7 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(server._execute_python_fixed("raise ValueError('test')")["data"]["error_type"],"ValueError")
 
     def test_async_submit(self):
-        with patch.object(server.job_manager,"submit",return_value=NS(id="abc",status="pending")) as submit:
+        with patch.object(server.job_manager,"submit",return_value=Job("abc", "pass")) as submit:
             result=server._execute_python_async("result=1",{"max_runtime_sec":4},{"max_elapsed_sec":8})
         self.assertEqual(result["data"]["job_id"],"abc")
         self.assertEqual(submit.call_args.kwargs["watchdog"]["max_runtime_sec"],4)

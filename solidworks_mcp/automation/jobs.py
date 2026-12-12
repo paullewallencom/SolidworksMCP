@@ -128,12 +128,15 @@ class Job:
                  "error", "created_at", "started_at", "finished_at", "thread",
                  "watchdog_thread", "watchdog", "last_progress_at",
                  "last_com_started_at", "last_com_method",
-                 "watchdog_com_state_path", "watchdog_expected_com_method")
+                 "watchdog_com_state_path", "watchdog_expected_com_method",
+                 "_state_lock", "worker_dispatched", "script_dispatched",
+                 "worker_finished_at", "worker_error", "worker_cleanup_error",
+                 "watchdog_cleanup_error", "late_watchdog_event")
 
     def __init__(self, job_id: str, code: str):
         self.id = job_id
         self.code = code
-        self.status = "pending"   # pending | running | done | error
+        self.status = "pending"   # pending | running | done | error | blocked | timeout
         self.stdout = ""
         self.stderr = ""
         self.result = None
@@ -149,28 +152,98 @@ class Job:
         self.last_com_method = None
         self.watchdog_com_state_path = None
         self.watchdog_expected_com_method = None
+        self._state_lock = threading.RLock()
+        self.worker_dispatched = False
+        self.script_dispatched = False
+        self.worker_finished_at = None
+        self.worker_error = None
+        self.worker_cleanup_error = None
+        self.watchdog_cleanup_error = None
+        self.late_watchdog_event = None
+
+    def activity(self) -> Dict:
+        """Report actual thread liveness separately from watchdog status."""
+        with self._state_lock:
+            worker_alive = bool(self.thread is not None and self.thread.is_alive())
+            watchdog_alive = bool(self.watchdog_thread is not None and
+                                  self.watchdog_thread.is_alive())
+            worker_lost = bool(self.worker_dispatched and self.thread is not None
+                               and not worker_alive and
+                               self.worker_finished_at is None)
+            recovery_required = bool(
+                (self.worker_dispatched and
+                 (self.status in ("error", "blocked", "timeout") or
+                  self.late_watchdog_event or worker_lost)) or
+                self.worker_cleanup_error or self.watchdog_cleanup_error)
+            return {
+                "job_id": self.id,
+                "status": self.status,
+                "worker_dispatched": self.worker_dispatched,
+                "script_dispatched": self.script_dispatched,
+                "worker_alive": worker_alive,
+                "worker_lost": worker_lost,
+                "watchdog_alive": watchdog_alive,
+                "worker_finished_at": self.worker_finished_at,
+                "recovery_required": recovery_required,
+                "blocks_cad_access": bool(
+                    self.status in ("pending", "running") or worker_alive or
+                    watchdog_alive or recovery_required),
+                "worker_error": self.worker_error,
+                "worker_cleanup_error": self.worker_cleanup_error,
+                "watchdog_cleanup_error": self.watchdog_cleanup_error,
+                "late_watchdog_event": self.late_watchdog_event,
+            }
+
+    def record_watchdog(self, state, events, event, status, occurred_at):
+        """A late event must not overwrite an earlier terminal outcome."""
+        with self._state_lock:
+            if self.status not in ("pending", "running"):
+                # Preserve the first terminal outcome, but do not discard
+                # late blocking evidence from the same job's watchdog.
+                if status is not None:
+                    self.late_watchdog_event = {"state": state, "event": event,
+                                                "occurred_at": occurred_at}
+                return
+            self.watchdog = {"state": state, "events": list(events),
+                             "last_event": event}
+            if status is None:
+                self.last_progress_at = occurred_at
+            else:
+                self.error = json.dumps(event, ensure_ascii=False, default=str)
+                self.status = status
+                self.finished_at = occurred_at
 
     def to_dict(self, include_code: bool = False) -> Dict:
-        d = {
-            "job_id": self.id,
-            "status": self.status,
-            "created_at": self.created_at,
-            "started_at": self.started_at,
-            "finished_at": self.finished_at,
-            "runtime_sec": (round((self.finished_at or time.time())
-                                  - self.started_at, 2)
-                            if self.started_at else None),
-            "stdout": self.stdout,
-            "stderr": self.stderr,
-            "result": self.result,
-            "error": self.error,
-            "watchdog": self.watchdog,
-            "last_com_started_at": self.last_com_started_at,
-            "last_com_method": self.last_com_method,
-        }
-        if include_code:
-            d["code"] = self.code
-        return d
+        with self._state_lock:
+            d = {
+                "job_id": self.id,
+                "status": self.status,
+                "created_at": self.created_at,
+                "started_at": self.started_at,
+                "finished_at": self.finished_at,
+                "runtime_sec": (round((self.finished_at or time.time())
+                                      - self.started_at, 2)
+                                if self.started_at else None),
+                "stdout": self.stdout,
+                "stderr": self.stderr,
+                "result": self.result,
+                "error": self.error,
+                "watchdog": self.watchdog,
+                "last_com_started_at": self.last_com_started_at,
+                "last_com_method": self.last_com_method,
+            }
+            d.update(self.activity())
+            if include_code:
+                d["code"] = self.code
+            return d
+
+
+class JobSubmissionBlocked(RuntimeError):
+    """An active or unreconciled job prevents another potentially mutating script."""
+
+    def __init__(self, blockers):
+        super().__init__("CAD access is fenced by an existing job")
+        self.blockers = blockers
 
 
 class JobManager:
@@ -198,57 +271,57 @@ class JobManager:
         job = Job(job_id, code)
 
         with self._lock:
+            blockers = self._blocking_jobs_locked()
+            if blockers:
+                raise JobSubmissionBlocked(blockers)
             self._prune_locked()
             self._jobs[job_id] = job
 
-        thread = threading.Thread(
-            target=self._run, args=(job, context_factory), daemon=True)
-        job.thread = thread
-        if watchdog is not False:
-            monitor_ready = threading.Event()
-            policy = dict(watchdog or {})
-            use_isolated = bool(policy.get(
-                "process_isolated", self._use_isolated_watchdog))
-            monitor_target = (self._watchdog_isolated
-                              if use_isolated and os.name == "nt"
-                              else self._watchdog)
-            monitor = threading.Thread(
-                target=monitor_target,
-                args=(job, policy, monitor_ready), daemon=True)
-            job.watchdog_thread = monitor
-            monitor.start()
-            if not monitor_ready.wait(5.0):
-                event = {
-                    "code": "WATCHDOG_STARTUP_TIMEOUT",
-                    "stage": "async_watchdog_preflight",
-                    "allowed_sec": 5.0,
-                }
-                job.watchdog = {
-                    "state": "UI_RECOVERY_FAILED", "events": [event],
-                    "last_event": event}
-                job.error = json.dumps(event)
-                job.status = "blocked"
-                job.finished_at = time.time()
-                return job
-            if job.status == "pending":
+        try:
+            thread = threading.Thread(
+                target=self._run, args=(job, context_factory), daemon=True)
+            job.thread = thread
+            if watchdog is not False:
+                monitor_ready = threading.Event()
+                policy = dict(watchdog or {})
+                use_isolated = bool(policy.get(
+                    "process_isolated", self._use_isolated_watchdog))
+                monitor_target = (self._watchdog_isolated
+                                  if use_isolated and os.name == "nt"
+                                  else self._watchdog)
+                monitor = threading.Thread(
+                    target=monitor_target,
+                    args=(job, policy, monitor_ready), daemon=True)
+                job.watchdog_thread = monitor
+                monitor.start()
+                if not monitor_ready.wait(5.0):
+                    event = {
+                        "code": "WATCHDOG_STARTUP_TIMEOUT",
+                        "stage": "async_watchdog_preflight",
+                        "allowed_sec": 5.0,
+                    }
+                    job.record_watchdog("UI_RECOVERY_FAILED", [event], event,
+                                        "blocked", time.time())
+                    return job
+                if job.status == "pending":
+                    thread.start()
+            else:
                 thread.start()
-        else:
-            thread.start()
+        except Exception as exc:
+            event = {"code": "JOB_START_FAILED", "stage": "async_dispatch",
+                     "error": str(exc)}
+            job.record_watchdog("UI_RECOVERY_FAILED", [event], event,
+                                "error", time.time())
         return job
 
     @staticmethod
     def _set_isolated_event(job: Job, payload: Dict):
         event = dict(payload.get("event") or payload)
         state = str(payload.get("state") or "UI_RECOVERY_FAILED")
-        job.watchdog = {"state": state, "events": [event],
-                        "last_event": event}
         code = event.get("code")
-        if code == "UI_RECOVERED":
-            job.last_progress_at = time.time()
-            return
-        job.error = json.dumps(event, ensure_ascii=False, default=str)
-        job.status = "timeout" if state == "TIMEOUT" else "blocked"
-        job.finished_at = time.time()
+        status = (None if code == "UI_RECOVERED" else
+                  "timeout" if state == "TIMEOUT" else "blocked")
+        job.record_watchdog(state, [event], event, status, time.time())
 
     def _watchdog_isolated(self, job: Job, policy, ready_event=None):
         """Coordinate a watchdog running in a separate Python process."""
@@ -336,12 +409,14 @@ class JobManager:
                 stop_path.touch(exist_ok=True)
             except Exception:
                 pass
-            if process is not None and process.poll() is None:
+            if process is not None:
                 try:
-                    process.terminate()
-                    process.wait(timeout=1.0)
-                except Exception:
-                    pass
+                    if process.poll() is None:
+                        process.terminate()
+                        process.wait(timeout=1.0)
+                except Exception as exc:
+                    with job._state_lock:
+                        job.watchdog_cleanup_error = f"{type(exc).__name__}: {exc}"
             if worker_log is not None:
                 try:
                     worker_log.close()
@@ -372,12 +447,7 @@ class JobManager:
                         max(0.0, now - job.last_progress_at),
                     "caused_by": caused_by}
                 events.append(event)
-                job.watchdog = {
-                    "state": "TIMEOUT", "events": events,
-                    "last_event": event}
-                job.error = json.dumps(event, ensure_ascii=False)
-                job.status = "timeout"
-                job.finished_at = now
+                job.record_watchdog("TIMEOUT", events, event, "timeout", now)
                 if ready_event is not None:
                     ready_event.set()
                 return
@@ -431,9 +501,8 @@ class JobManager:
                             screenshot.get("_deferred_image") is not None):
                         screenshot = persist_ui_problem_screenshot(screenshot)
                     if resolution.get("resolved"):
-                        job.last_progress_at = recovered_at
                         recovered_within_ms = int(max(
-                            0.0, job.last_progress_at - last_clear_check) * 1000)
+                            0.0, recovered_at - last_clear_check) * 1000)
                         event = {
                             "code": "UI_RECOVERED",
                             "stage": "async_watchdog",
@@ -452,10 +521,9 @@ class JobManager:
                             "screenshot_capture": screenshot,
                         }
                         events.append(event)
-                        job.watchdog = {
-                            "state": "UI_RECOVERED", "events": events,
-                            "last_event": event}
-                        last_clear_check = job.last_progress_at
+                        job.record_watchdog("UI_RECOVERED", events, event,
+                                            None, recovered_at)
+                        last_clear_check = recovered_at
                         time.sleep(interval)
                         continue
                 else:
@@ -480,13 +548,8 @@ class JobManager:
                         max(0.0, time.time() - job.last_progress_at),
                 }
                 events.append(event)
-                job.watchdog = {
-                    "state": "UI_RECOVERY_FAILED",
-                    "events": events, "last_event": event}
-                job.error = json.dumps(event, ensure_ascii=False,
-                                       default=str)
-                job.status = "blocked"
-                job.finished_at = time.time()
+                job.record_watchdog("UI_RECOVERY_FAILED", events, event,
+                                    "blocked", time.time())
                 if ready_event is not None:
                     ready_event.set()
                 return
@@ -499,15 +562,21 @@ class JobManager:
             ready_event.set()
 
     def _run(self, job: Job, context_factory):
-        import pythoncom
-        job.status = "running"
-        job.started_at = time.time()
-        job.last_progress_at = job.started_at
+        with job._state_lock:
+            # The watchdog may have blocked the job between readiness and
+            # the actual worker entry. Never overwrite that terminal status.
+            if job.status != "pending":
+                return
+            job.worker_dispatched = True
+            job.status = "running"
+            job.started_at = time.time()
+            job.last_progress_at = job.started_at
 
         old_stdout, old_stderr = sys.stdout, sys.stderr
         cap_out, cap_err = io.StringIO(), io.StringIO()
         com_ready = False
         try:
+            import pythoncom
             pythoncom.CoInitialize()
             com_ready = True
             exec_globals = context_factory()
@@ -531,6 +600,12 @@ class JobManager:
 
                 exec_globals["com_get"] = observed_com_get
 
+            with job._state_lock:
+                # A terminal event during COM/context setup prevents script
+                # dispatch. Once claimed, the script cannot be safely killed.
+                if job.status != "running":
+                    return
+                job.script_dispatched = True
             sys.stdout, sys.stderr = cap_out, cap_err
             exec(job.code, exec_globals)
 
@@ -539,25 +614,30 @@ class JobManager:
             job.stderr = cap_err.getvalue()
             rv = exec_globals.get("result")
             job.result = str(rv) if rv is not None else None
-            if job.status == "running":
-                job.status = "done"
-        except Exception as e:
+        except BaseException as e:
             sys.stdout, sys.stderr = old_stdout, old_stderr
             job.stdout = cap_out.getvalue()
             job.stderr = cap_err.getvalue()
-            job.error = f"{type(e).__name__}: {e}\n{traceback.format_exc()}"
-            if job.status == "running":
-                job.status = "error"
+            with job._state_lock:
+                job.worker_error = f"{type(e).__name__}: {e}\n{traceback.format_exc()}"
+                if job.status == "running":
+                    job.error = job.worker_error
+                    job.status = "error"
             logger.error(f"Job {job.id} failed: {e}")
         finally:
             sys.stdout, sys.stderr = old_stdout, old_stderr
             if com_ready:
                 try:
                     pythoncom.CoUninitialize()
-                except Exception:
-                    pass
-            if job.finished_at is None:
-                job.finished_at = time.time()
+                except Exception as exc:
+                    with job._state_lock:
+                        job.worker_cleanup_error = f"{type(exc).__name__}: {exc}"
+            with job._state_lock:
+                job.worker_finished_at = time.time()
+                if job.status == "running":
+                    job.status = "done"
+                if job.finished_at is None:
+                    job.finished_at = job.worker_finished_at
 
     def get(self, job_id: str) -> Optional[Job]:
         with self._lock:
@@ -571,7 +651,9 @@ class JobManager:
         job = self.get(job_id)
         if job is None:
             return None
-        if timeout > 0 and job.status in ("pending", "running"):
+        # A terminal watchdog status does not prove the thread has exited.
+        # Conversely, a pending/preflight job may not have started its thread.
+        if timeout > 0 and job.thread is not None and job.thread.is_alive():
             job.thread.join(timeout)
         return job
 
@@ -579,13 +661,26 @@ class JobManager:
         with self._lock:
             return [j.to_dict() for j in self._jobs.values()]
 
+    def _blocking_jobs_locked(self):
+        blockers = []
+        for job in self._jobs.values():
+            state = job.activity()
+            if state["blocks_cad_access"]:
+                blockers.append(state)
+        return blockers
+
+    def blocking_jobs(self):
+        """Return a COM-free snapshot of active and unresolved jobs."""
+        with self._lock:
+            return self._blocking_jobs_locked()
+
     def _prune_locked(self):
-        """Drop oldest finished jobs when over capacity."""
+        """Drop only quiescent jobs with no unresolved recovery obligation."""
         if len(self._jobs) < self._max_jobs:
             return
         finished = sorted(
             (j for j in self._jobs.values()
-            if j.status in ("done", "error", "blocked", "timeout")),
+            if not j.activity()["blocks_cad_access"]),
             key=lambda j: j.finished_at or 0)
         for j in finished[:max(1, len(self._jobs) - self._max_jobs + 1)]:
             self._jobs.pop(j.id, None)

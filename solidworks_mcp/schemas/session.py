@@ -53,7 +53,9 @@ TOOLS = [
         description="Submit Python for BACKGROUND execution (own COM "
                     "apartment + own SW connection). Returns a job_id; poll "
                     "with get_job_result. For long scripts that would exceed "
-                    "the MCP request timeout.",
+                    "the MCP request timeout. Submission is not CAD verification. "
+                    "Only job diagnostics are admitted while a worker/watchdog "
+                    "is active or its outcome is unreconciled.",
         inputSchema={
             "type": "object",
             "properties": {"code": {"type": "string"}},
@@ -62,8 +64,12 @@ TOOLS = [
     ),
     Tool(
         name="get_job_result",
-        description="Get the status/result of an async job by job_id. "
-                    "Optionally block up to 'timeout' seconds.",
+        description="Get the status/result of an async job by job_id without "
+                    "accessing SOLIDWORKS. Optionally wait up to 'timeout' seconds. "
+                    "A timeout/blocked status does not prove the worker stopped. "
+                    "Inspect worker_alive, watchdog_alive, blocks_cad_access and "
+                    "recovery_required before retrying; an unreconciled outcome "
+                    "must not be retried automatically.",
         inputSchema={
             "type": "object",
             "properties": {
@@ -76,7 +82,8 @@ TOOLS = [
     ),
     Tool(
         name="list_jobs",
-        description="List all async execution jobs and their statuses.",
+        description="List async jobs, statuses, actual worker/watchdog liveness "
+                    "and recovery obligations without accessing SOLIDWORKS.",
         inputSchema={"type": "object", "properties": {}, "required": []}
     ),
 ]

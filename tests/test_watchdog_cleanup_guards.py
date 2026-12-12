@@ -29,6 +29,8 @@ class WatchdogCleanupGuards(unittest.TestCase):
                 self.manager._watchdog_isolated(self.job, {})
             self.assertEqual(self.job.status, "blocked")
             self.assertEqual(json.loads(self.job.error)["code"], "MODAL_DIALOG_BLOCKING")
+            self.assertIn("terminate failed", self.job.watchdog_cleanup_error)
+            self.assertTrue(self.job.activity()["recovery_required"])
             process.terminate.assert_called_once()
             log.close.assert_called_once()
 

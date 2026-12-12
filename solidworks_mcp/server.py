@@ -353,6 +353,7 @@ import subprocess
 import traceback
 import tempfile
 import time
+import threading
 from typing import Dict
 from pathlib import Path
 
@@ -363,7 +364,7 @@ from mcp.types import Tool, TextContent
 
 # Local imports
 from .automation import SolidWorksAutomation
-from .automation.jobs import JobManager
+from .automation.jobs import JobManager, JobSubmissionBlocked
 from .automation.com_utils import (com_get, typed, select_by_id2,
                                    select_by_ray, get_modeler,
                                    detect_modal_dialog, get_typed_module)
@@ -415,6 +416,7 @@ logger = logging.getLogger("SolidworksMCP")
 
 sw_automation = SolidWorksAutomation()
 job_manager = JobManager()
+_cad_dispatch_lock = threading.Lock()
 server = Server("SolidworksMCP")
 
 
@@ -1005,12 +1007,68 @@ def _dispatch_two_phase_vector_commit(automation, arguments: dict) -> Dict:
 # Tool Handlers
 # ============================================================================
 
+def _job_fence_failure(blockers):
+    uncertain = any(job["recovery_required"] for job in blockers)
+    return sw_automation._error(
+        "CAD_OUTCOME_UNCERTAIN" if uncertain else "BUSY",
+        ("CAD access is blocked: a dispatched job or watchdog has an "
+         "unreconciled outcome" if uncertain else
+         "CAD access is blocked while an asynchronous job or watchdog is active"),
+        stage="concurrency", recoverable=not uncertain,
+        details={"blocking_jobs": blockers,
+                 "recovery_required": uncertain},
+        recommended_actions=[
+            "Use get_job_result or list_jobs to inspect job/worker state.",
+            ("Do not retry or restore until the original CAD outcome has "
+             "been independently reconciled." if uncertain else
+             "Wait for the worker and watchdog to exit before retrying.")])
+
+
 @server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     """Handle MCP tool calls"""
     token = None
+    dispatch_acquired = False
     try:
         logger.info(f"Tool: {name}, Args: {arguments}")
+
+        # Polling must never take a COM snapshot, run UI preflight/postflight,
+        # or invoke recovery while a worker may be blocked inside SOLIDWORKS.
+        if name in {"get_job_result", "list_jobs"}:
+            started = time.monotonic()
+            if name == "get_job_result":
+                result = _get_job_result(arguments.get("job_id", ""),
+                                         arguments.get("timeout", 0))
+            else:
+                jobs = job_manager.list()
+                result = {
+                    "success": True, "message": f"{len(jobs)} job(s)",
+                    "error_code": 0, "error_name": "swSuccess",
+                    "data": {"jobs": jobs},
+                }
+            result = enrich_legacy_error(result)
+            result.setdefault("data", {})["server_elapsed_ms"] = round(
+                (time.monotonic() - started) * 1000, 3)
+            ignored = _ignored_arguments(name, arguments)
+            if ignored:
+                result["data"].setdefault("warnings", []).append({
+                    "code": "IGNORED_ARGUMENTS",
+                    "message": "These arguments are not part of the tool "
+                               "schema and had no effect",
+                    "arguments": ignored})
+            return [TextContent(type="text", text=format_result(result))]
+
+        # Hold admission through dispatch, including pre/postflight. Even
+        # nominally read-only routes can make COM calls or alter UI state.
+        dispatch_acquired = _cad_dispatch_lock.acquire(blocking=False)
+        if not dispatch_acquired:
+            blocked = sw_automation._error(
+                "BUSY", "Another CAD tool is already executing")
+            return [TextContent(type="text", text=format_result(blocked))]
+        blockers = job_manager.blocking_jobs()
+        if blockers:
+            return [TextContent(type="text",
+                                text=format_result(_job_fence_failure(blockers)))]
 
         mutating = _is_effectively_mutating(name, arguments)
         offline_analysis = (name == "image_to_sketch" and not mutating)
@@ -1961,17 +2019,6 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 result = _execute_python_async(
                     code, arguments.get("ui_guard"), arguments.get("budget"))
 
-        elif name == "get_job_result":
-            result = _get_job_result(arguments.get("job_id", ""),
-                                     arguments.get("timeout", 0))
-
-        elif name == "list_jobs":
-            result = {
-                "success": True, "message": f"{len(job_manager.list())} job(s)",
-                "error_code": 0, "error_name": "swSuccess",
-                "data": {"jobs": job_manager.list()}
-            }
-
         elif name in NEW_TOOL_NAMES:
             if offline_analysis:
                 result = _dispatch_offline_worker(
@@ -1998,7 +2045,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
         result = enrich_legacy_error(result)
         recovery_policy = (arguments or {}).get("recovery") or {}
-        if (not result.get("success") and recovery_policy.get("auto_recover")
+        if (name != "execute_python_async" and not result.get("success")
+                and recovery_policy.get("auto_recover")
                 and name in sw_automation.PLAN_OPERATIONS):
             recovered = sw_automation.recover_environment(
                 {"op": name, "args": arguments}, max_retries=1)
@@ -2019,10 +2067,16 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if snap.get("solid_body_count", 0) > 0:
                 import time as _time
                 sw_automation._runtime.last_saved_body_at = _time.time()
-        result = sw_automation.ui_postflight(
-            name, result, mutating=mutating)
-        after_snapshot = (_offline_snapshot() if offline_analysis else
-                          sw_automation._document_snapshot())
+        if name == "execute_python_async":
+            # The worker owns COM from submission onward. This is submission
+            # telemetry only, not post-mutation state verification.
+            result.setdefault("data", {})["cad_postflight_deferred"] = True
+            after_snapshot = before_snapshot
+        else:
+            result = sw_automation.ui_postflight(
+                name, result, mutating=mutating)
+            after_snapshot = (_offline_snapshot() if offline_analysis else
+                              sw_automation._document_snapshot())
         elapsed = sw_automation._runtime.finish_tool(
             token, bool(result.get("success")), after_snapshot)
         token = None
@@ -2061,12 +2115,16 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     except Exception as e:
         logger.error(f"Tool error: {e}\n{traceback.format_exc()}")
         if token is not None:
-            sw_automation._runtime.finish_tool(
-                token, False, sw_automation._document_snapshot())
+            snapshot = (before_snapshot if name == "execute_python_async" else
+                        sw_automation._document_snapshot())
+            sw_automation._runtime.finish_tool(token, False, snapshot)
         result = sw_automation._error(
             "COM_MEMBER_MISMATCH", f"Unhandled tool error: {e}",
             com_hresult=getattr(e, "hresult", None))
         return [TextContent(type="text", text=format_result(result))]
+    finally:
+        if dispatch_acquired:
+            _cad_dispatch_lock.release()
 
 
 # ============================================================================
@@ -2185,12 +2243,20 @@ def _execute_python_async(code: str, ui_guard=None, budget=None) -> Dict:
     watchdog = dict(ui_guard or {})
     if budget and "max_elapsed_sec" in budget:
         watchdog.setdefault("max_runtime_sec", budget["max_elapsed_sec"])
-    job = job_manager.submit(code, context_factory, watchdog=watchdog)
+    try:
+        job = job_manager.submit(code, context_factory, watchdog=watchdog)
+    except JobSubmissionBlocked as exc:
+        return _job_fence_failure(exc.blockers)
+    state = job.activity()
+    success = (state["status"] in {"pending", "running", "done"} and
+               not state["recovery_required"])
     return {
-        "success": True,
-        "message": f"Job submitted: {job.id}. Poll with get_job_result.",
-        "error_code": 0, "error_name": "swSuccess",
-        "data": {"job_id": job.id, "status": job.status}
+        "success": success,
+        "message": (f"{'Job submitted' if success else 'Job failed or blocked'}: "
+                    f"{job.id} ({state['status']}). Poll with get_job_result."),
+        "error_code": 0 if success else 999,
+        "error_name": "swSuccess" if success else "swUnknownError",
+        "data": state
     }
 
 
@@ -2205,9 +2271,11 @@ def _get_job_result(job_id: str, timeout: float = 0) -> Dict:
                                      SwErrors.swInvalidInput)
 
     d = job.to_dict()
-    success = job.status in {"pending", "running", "done"}
-    msg = f"Job {job.id}: {job.status}"
-    if job.status == "done":
+    status = d.get("status", job.status)
+    recovery_required = d.get("recovery_required", False)
+    success = status in {"pending", "running", "done"} and not recovery_required
+    msg = f"Job {job.id}: {status}"
+    if status == "done":
         parts = []
         if d["stdout"]:
             parts.append(f"=== Output ===\n{d['stdout'].rstrip()}")
@@ -2217,8 +2285,10 @@ def _get_job_result(job_id: str, timeout: float = 0) -> Dict:
             parts.append(f"=== Result ===\n{d['result']}")
         if parts:
             msg += "\n\n" + "\n\n".join(parts)
-    elif job.status in {"error", "blocked", "timeout"}:
-        msg += f"\n\n{job.error}"
+    elif status in {"error", "blocked", "timeout"}:
+        msg += f"\n\n{d.get('error', job.error)}"
+    if recovery_required:
+        msg += "\n\nCAD outcome remains unreconciled; recovery required."
 
     return {
         "success": success, "message": msg,

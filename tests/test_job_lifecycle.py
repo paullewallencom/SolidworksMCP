@@ -47,6 +47,7 @@ class JobLifecycleTests(unittest.TestCase):
     def test_wait_does_not_join_finished_job(self):
         self.job.status = "done"
         self.job.thread = Mock()
+        self.job.thread.is_alive.return_value = False
         self.manager._jobs[self.job.id] = self.job
         self.manager.wait(self.job.id, 1)
         self.job.thread.join.assert_not_called()
@@ -151,6 +152,8 @@ class JobLifecycleTests(unittest.TestCase):
             self.manager._run(self.job,dict)
         self.assertEqual(self.job.status,"done")
         self.assertIsNotNone(self.job.finished_at)
+        self.assertIn("cleanup", self.job.worker_cleanup_error)
+        self.assertTrue(self.job.activity()["recovery_required"])
 
     def test_run_observed_com_state_write_failure(self):
         self.job.code = "result = com_get(None, 'Read')"

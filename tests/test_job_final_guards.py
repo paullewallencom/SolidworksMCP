@@ -51,14 +51,16 @@ class JobFinalGuards(unittest.TestCase):
             process.terminate.assert_called_once()
 
     def test_late_script_failure_preserves_timeout_status(self):
-        manager, job = jobs.JobManager(), jobs.Job("test","raise ValueError('late failure')")
+        manager, job = jobs.JobManager(), jobs.Job("test","publish(); raise ValueError('late failure')")
         com = NS(CoInitialize=Mock(),CoUninitialize=Mock())
-        def factory():
-            job.status = "timeout"
-            job.finished_at = 123
-            return {}
+        def publish():
+            event = {"code": "BUDGET_EXCEEDED"}
+            job.record_watchdog("TIMEOUT", [event], event, "timeout", 123)
         with patch.dict(sys.modules,{"pythoncom":com}):
-            manager._run(job,factory)
+            manager._run(job,lambda: {"publish": publish})
         self.assertEqual(job.status,"timeout")
         self.assertEqual(job.finished_at,123)
+        self.assertEqual(json.loads(job.error)["code"], "BUDGET_EXCEEDED")
+        self.assertIn("ValueError: late failure", job.worker_error)
+        self.assertTrue(job.activity()["recovery_required"])
         com.CoUninitialize.assert_called_once()

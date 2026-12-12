@@ -4,6 +4,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 from solidworks_mcp import server
+from solidworks_mcp.automation.jobs import Job
 
 
 class ServerDiagnosticGuards(unittest.TestCase):
@@ -88,7 +89,7 @@ class ServerDiagnosticGuards(unittest.TestCase):
         app = NS(ActiveDoc=None)
         client = NS(GetObject=Mock(side_effect=RuntimeError("not running")),
                     Dispatch=Mock(return_value=app))
-        with patch.dict(sys.modules, {"win32com": NS(client=client), "win32com.client": client}), patch.object(server.job_manager, "submit", return_value=NS(id="abc", status="pending")) as submit, patch.object(server, "_build_exec_context", return_value={"context": True}) as build:
+        with patch.dict(sys.modules, {"win32com": NS(client=client), "win32com.client": client}), patch.object(server.job_manager, "submit", return_value=Job("abc", "pass")) as submit, patch.object(server, "_build_exec_context", return_value={"context": True}) as build:
             result = server._execute_python_async("pass", budget={"max_elapsed_sec": 8})
             factory = submit.call_args.args[1]
             self.assertEqual(factory(), {"context": True})
