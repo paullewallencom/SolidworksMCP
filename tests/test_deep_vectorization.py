@@ -172,3 +172,50 @@ class DeepVectorizationTests(unittest.TestCase):
         self.assertFalse(result.quality["pass"])
         self.assertLess(result.confidence,.75)
         self.assertEqual(np.count_nonzero(result.mask),1600)
+
+
+    def test_cache_refs_ignore_directories_and_stale_revisions(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "models--org--model"
+            snapshots = root / "snapshots"
+            snapshots.mkdir(parents=True)
+            refs = root / "refs"
+            refs.mkdir()
+            (refs / "nested").mkdir()
+            (refs / "empty").write_text("", encoding="utf-8")
+            (refs / "stale").write_text("missing", encoding="utf-8")
+            with patch.dict(sys.modules, {"huggingface_hub.constants":
+                            SimpleNamespace(HF_HUB_CACHE=directory)}):
+                self.assertFalse(dv._hf_repo_cached("org/model"))
+                (snapshots / "valid").mkdir()
+                (refs / "main").write_text("valid", encoding="utf-8")
+                self.assertTrue(dv._hf_repo_cached("org/model"))
+
+    def test_background_prompt_does_not_select_component(self):
+        selected, report = dv._select_components(
+            self.mask, {"positive_points_px": [[0, 0], [85, 75]]},
+            "guided_components")
+        self.assertEqual(selected.sum(), 400)
+        self.assertEqual(report["selected"], 1)
+        self.assertFalse(selected[25, 25])
+
+    def test_empty_contour_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "no external contour"):
+            dv._contour_points(np.zeros_like(self.mask))
+
+    def test_silhouette_stability_fills_holes(self):
+        mask = self.mask.copy()
+        mask[30:40, 30:40] = False
+        alpha = mask.astype(np.float32)
+        with patch.object(dv, "_load_models"), patch.object(
+                dv, "_run_sam", return_value=(mask, {"selected_model_score": 1})), patch.object(
+                dv, "_run_matte", return_value=(alpha, alpha, 2)), patch.object(
+                dv, "_ink_support", return_value={"support_ratio": 1, "gradient_offset_abs_p95_px": 0}):
+            result = dv.vectorize_region(self.rgb, None, {"mode": "outer_silhouette"},
+                                         {"stability_perturbations": ["gamma_108"]})
+        self.assertEqual(np.count_nonzero(result.mask), 1600)
+        self.assertEqual(result.quality["stability"]["gamma_108"]["iou"], 1)
