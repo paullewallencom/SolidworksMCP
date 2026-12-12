@@ -113,8 +113,9 @@ class VectorizationOptimizerGuards(unittest.TestCase):
 
     def test_reversed_contour_winding(self):
         contour=np.array([[2,2],[2,5],[2,8],[5,8],[8,8],[8,5],[8,2],[5,2],[2,2]],dtype=float)
-        with patch("skimage.measure.find_contours",return_value=[contour]):
+        with patch("skimage.measure.find_contours",return_value=[contour[::-1]]):
             loops=self.sw._extract_topology(np.zeros((12,12),dtype=np.uint8),{"mode":"largest_external_only"},1.)
+        self.assertLess(self.sw._signed_area(contour[::-1, ::-1][:-1].tolist()),0.)
         self.assertGreater(self.sw._signed_area(loops[0]["points"]),0.)
 
     def test_stalled_spline_refinement(self):
