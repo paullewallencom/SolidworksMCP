@@ -167,13 +167,15 @@ class ConfigurationGuardTests(unittest.TestCase):
 
     def test_nonfinite_angle_rejected_before_write(self):
         dim = NS(SystemValue=0.5, SetSystemValue3=Mock())
-        self.doc.Parameter = Mock(return_value=dim)
+        parameter = Mock(return_value=dim)
+        self.doc.Parameter = lambda name: parameter(name)
         self.doc.EditRebuild3 = Mock()
         for value in (float("nan"), float("inf"), -float("inf")):
             with self.subTest(value=value):
                 result = self.sw.set_dimension("D1@Sketch1", value, is_angle=True)
                 self.assertFalse(result["success"])
                 self.assertIn("finite", result["message"])
+        self.assertEqual(parameter.call_count, 3)
         dim.SetSystemValue3.assert_not_called()
         self.doc.EditRebuild3.assert_not_called()
         self.assertEqual(dim.SystemValue, 0.5)
@@ -193,9 +195,10 @@ class ConfigurationGuardTests(unittest.TestCase):
                 self.values[index] = value
         manager = Equations()
         self.doc.GetEquationMgr = lambda: manager
-        self.doc.EditRebuild3 = Mock(return_value=True)
+        rebuild = Mock(return_value=True)
+        self.doc.EditRebuild3 = lambda: rebuild()
         result = self.sw.set_equation(1, '"Height" = 25')
         self.assertTrue(result["success"], result)
         self.assertEqual(result["data"], {"index": 1, "equation": '"Height" = 25'})
         self.assertEqual(manager.values, ['"Width" = 10', '"Height" = 25'])
-        self.doc.EditRebuild3.assert_called_once_with()
+        rebuild.assert_called_once_with()
