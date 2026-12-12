@@ -185,3 +185,44 @@ class BodyRecoveryTests(unittest.TestCase):
         self.sw._copy_body=Mock(return_value=self.a)
         bo.typed.return_value=NS(Operations2=lambda *args:[NS(GetMassProperties=lambda density:[0,0,0,2])])
         self.assertIsNone(self.sw._intersect_bodies(self.a,self.b,1))
+
+
+class BodyCompletionTests(unittest.TestCase):
+    setUp=BodyRecoveryTests.setUp
+
+    def test_clearance_rejected_selection(self):
+        self.b.Select2.return_value=False
+        self.doc.ClearSelection2=Mock()
+        self.sw._intersect_bodies=Mock(return_value=None)
+        result=self.sw.check_clearance("A","B")
+        self.assertFalse(result["success"])
+        bo.typed.assert_not_called()
+        self.assertEqual(self.doc.ClearSelection2.call_count,2)
+
+    def test_clearance_missing_interference_readback(self):
+        bo.typed.return_value=NS(CreateMeasure=lambda:NS(Calculate=lambda arg:True,Distance=.002))
+        self.sw._intersect_bodies=Mock(return_value=None)
+        result=self.sw.check_clearance("A","B",unit="mm")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["min_distance"],2)
+        self.assertIsNone(result["data"]["interference"])
+
+    def test_intersection_source_volume_conversion_failure(self):
+        self.a.GetMassProperties=lambda density:[0,0,0,"invalid"]
+        self.b.GetMassProperties=lambda density:[0,0,0,1]
+        self.sw._copy_body=Mock(return_value=self.a)
+        rb=NS(GetMassProperties=lambda density:[0,0,0,.5])
+        bo.typed.return_value=NS(Operations2=lambda *args:[rb])
+        self.assertEqual(self.sw._intersect_bodies(self.a,self.b,1),{"volume":.5,"bbox":None})
+
+    def test_intersection_missing_result_mass(self):
+        self.sw._copy_body=Mock(return_value=self.a)
+        rb=NS(GetMassProperties=lambda density:None,GetBodyBox=[0,0,0,1,2,3])
+        bo.typed.return_value=NS(Operations2=lambda *args:[rb])
+        self.assertEqual(self.sw._intersect_bodies(self.a,self.b,1),{"volume":0.0,"bbox":{"min":[0,0,0],"max":[1,2,3]}})
+
+    def test_intersection_invalid_result_mass_and_box(self):
+        self.sw._copy_body=Mock(return_value=self.a)
+        rb=NS(GetMassProperties=lambda density:[0,0,0,"invalid"],GetBodyBox=object())
+        bo.typed.return_value=NS(Operations2=lambda *args:[rb])
+        self.assertEqual(self.sw._intersect_bodies(self.a,self.b,1),{"volume":0.0,"bbox":None})
