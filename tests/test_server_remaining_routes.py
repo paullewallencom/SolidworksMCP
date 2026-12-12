@@ -3,12 +3,12 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch, AsyncMock
 
 from solidworks_mcp import server
-from test_server_dispatch import ServerDispatchTests
+import test_server_dispatch as fixtures
 
 
 class RemainingRoutes(unittest.TestCase):
-    setUp = ServerDispatchTests.setUp
-    invoke = ServerDispatchTests.invoke
+    setUp = fixtures.ServerDispatchTests.setUp
+    invoke = fixtures.ServerDispatchTests.invoke
 
     def test_discovery_found_and_missing(self):
         for found in (True, False):
@@ -92,3 +92,20 @@ class DiagnosticContracts(unittest.TestCase):
         with patch.object(server, "main", new_callable=AsyncMock) as main:
             server.run()
         main.assert_awaited_once_with()
+
+
+    def test_successful_connection_executes_script(self):
+        sw = Mock(is_connected=False, app=None)
+        sw.connect.return_value = {"success": True}
+        with patch.object(server, "sw_automation", sw), patch.object(server, "_build_exec_context", return_value={}) as build:
+            result = server._execute_python_fixed("result = 42")
+        sw.connect.assert_called_once_with()
+        build.assert_called_once_with(None, None)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["result"], "42")
+
+    def test_budget_without_elapsed_limit_preserves_watchdog(self):
+        with patch.object(server.job_manager, "submit", return_value=NS(id="job", status="pending")) as submit:
+            result = server._execute_python_async("pass", {"max_runtime_sec": 7}, {"max_rebuilds": 2})
+        self.assertTrue(result["success"])
+        self.assertEqual(submit.call_args.kwargs["watchdog"], {"max_runtime_sec": 7})
