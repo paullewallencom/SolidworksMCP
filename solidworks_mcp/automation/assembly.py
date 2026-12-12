@@ -95,13 +95,13 @@ class AssemblyOperations:
             return None, err
 
         doc_type = com_get(doc, "GetType", default=None)
-        if doc_type is not None and int(doc_type) != int(
+        if doc_type is None or int(doc_type) != int(
                 SwDocumentTypes.swDocASSEMBLY):
             return None, self._result(False,
                 "Active document is not an assembly. "
                 "Use create_new_assembly or open an .SLDASM first.",
                 SwErrors.swInvalidInput,
-                {"document_type": int(doc_type)})
+                {"document_type": int(doc_type) if doc_type is not None else None})
         return doc, None
 
     @staticmethod
@@ -122,17 +122,17 @@ class AssemblyOperations:
         if not name:
             return None
         wanted = name.strip()
-        fallback = None
+        fallbacks = []
         for component in self._iter_components(doc, top_level_only=False):
             actual = com_get(component, "Name2", default=None)
             if actual == wanted:
                 return component
-            if fallback is None and actual:
+            if actual:
                 # 'Part1-1' addressed as 'Part1': accept only if unambiguous.
                 stem = actual.rsplit("-", 1)[0]
                 if stem == wanted:
-                    fallback = component
-        return fallback
+                    fallbacks.append(component)
+        return fallbacks[0] if len(fallbacks) == 1 else None
 
     def _component_info(self, component) -> Dict:
         """Serializable snapshot of a component."""
@@ -501,20 +501,27 @@ class AssemblyOperations:
             logger.error(f"list_components error: {e}\n{traceback.format_exc()}")
             return self._result(False, f"Error: {e}", SwErrors.swUnknownError)
 
-    def _set_component_fix_state(self, doc, component, fixed: bool) -> bool:
+    def _set_component_fix_state(self, doc, component, fixed: bool) -> Optional[bool]:
         """Fix or float one component; verified through IsFixed."""
         try:
             doc.ClearSelection2(True)
             select_data = create_select_data(doc, 0)
-            component.Select4(False, select_data, False)
+            if not component.Select4(False, select_data, False):
+                return None
             if fixed:
                 doc.FixComponent()
             else:
                 doc.UnfixComponent()
-            doc.ClearSelection2(True)
         except Exception as exc:
             logger.debug(f"fix/unfix component failed: {exc}")
-        return bool(com_get(component, "IsFixed", default=False))
+            return None
+        finally:
+            try:
+                doc.ClearSelection2(True)
+            except Exception:
+                pass
+        actual = com_get(component, "IsFixed", default=None)
+        return None if actual is None else bool(actual)
 
     def set_component_fixed(self, name: str, fixed: bool = True) -> Dict:
         """
