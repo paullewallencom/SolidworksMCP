@@ -30,7 +30,11 @@ WINDOW_WIDTH = 1280
 WINDOW_HEIGHT = 860
 MIN_WINDOW = (900, 600)
 BACKGROUND = "#12141a"
-SERVER_START_TIMEOUT = 20.0
+# The HTTP lifespan can wait up to 60 seconds for MCP startup and another
+# 120 seconds for the SOLIDWORKS attachment. Leave headroom for scheduling
+# and HTTP startup; ready sessions still return immediately.
+SERVER_START_TIMEOUT = 190.0
+logger = logging.getLogger(__name__)
 
 
 def _free_port() -> int:
@@ -53,9 +57,15 @@ class BackgroundServer:
         self._thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
-        self._thread = threading.Thread(target=self._server.run,
-                                        name="http", daemon=True)
-        self._thread.start()
+        thread = threading.Thread(target=self._server.run,
+                                  name="http", daemon=True)
+        thread.start()
+        # A failed Thread.start() leaves an unstarted thread that cannot be
+        # joined; publish the reference only after the start succeeds.
+        self._thread = thread
+
+    def is_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
 
     def wait_until_ready(self, timeout: float = SERVER_START_TIMEOUT) -> bool:
         """
@@ -67,17 +77,20 @@ class BackgroundServer:
         """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            if self._thread is not None and not self.is_alive():
+                return False
             if getattr(self._server, "started", False):
                 return True
-            if self._thread and not self._thread.is_alive():
-                return False
             time.sleep(0.1)
         return False
 
     def stop(self) -> None:
         self._server.should_exit = True
-        if self._thread:
+        if self._thread is not None:
             self._thread.join(timeout=15)
+            if self.is_alive():
+                logger.warning("HTTP server did not stop within 15 seconds; "
+                               "shutdown may still be in progress")
 
 
 def _open_window(url: str, debug: bool) -> bool:
@@ -108,6 +121,8 @@ def main(argv=None) -> int:
     parser.add_argument("--debug", action="store_true",
                         help="Verbose logs and web inspector")
     args = parser.parse_args(argv)
+    if not 0 <= args.port <= 65535:
+        parser.error("--port must be between 0 and 65535")
 
     logging.basicConfig(
         level=logging.DEBUG if args.debug else logging.INFO,
@@ -115,30 +130,38 @@ def main(argv=None) -> int:
 
     port = args.port or _free_port()
     server = BackgroundServer(port, "debug" if args.debug else "warning")
-    server.start()
-    if not server.wait_until_ready():
-        print("The local server did not start.", file=sys.stderr)
-        return 1
-
-    url = f"http://127.0.0.1:{port}/"
-    print(f"{APP_NAME} {__version__} listening on {url}")
-
+    ready = False
     try:
-        if args.no_window:
-            while True:
-                time.sleep(1)
-        elif args.browser or not _open_window(url, args.debug):
+        server.start()
+        ready = server.wait_until_ready()
+        if not ready:
+            print("The local server did not start.", file=sys.stderr)
+            return 1
+
+        url = f"http://127.0.0.1:{port}/"
+        print(f"{APP_NAME} {__version__} listening on {url}")
+
+        if not args.no_window:
+            if not args.browser and _open_window(url, args.debug):
+                return 0
             import webbrowser
 
-            webbrowser.open(url)
-            print("Opened in the browser. Press Ctrl+C to stop.")
-            while True:
-                time.sleep(1)
+            if webbrowser.open(url):
+                print("Opened in the browser. Press Ctrl+C to stop.")
+            else:
+                print(f"Could not open the browser. Open {url} manually. "
+                      "Press Ctrl+C to stop.")
+
+        # Headless and browser sessions have no native window loop. Do not
+        # keep telling the user the app is running if the HTTP thread died.
+        while server.is_alive():
+            time.sleep(1)
+        print("The local server stopped unexpectedly.", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
-        pass
+        return 0 if ready else 130
     finally:
         server.stop()
-    return 0
 
 
 if __name__ == "__main__":
