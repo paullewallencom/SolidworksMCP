@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
-from solidworks_mcp.automation.base import AutomationBase
+from solidworks_mcp.automation.base import SolidWorksAutomation as AutomationBase
 from solidworks_mcp.automation import features as f
 
 
