@@ -155,8 +155,13 @@ class SolidWorksAutomation:
         """Block mutation when an owned SolidWorks popup is already present."""
         if not mutating:
             return None
-        ui = detect_modal_dialog()
-        if ui.get("state") == "UI_UNKNOWN":
+        try:
+            ui = detect_modal_dialog()
+            if not isinstance(ui, dict):
+                raise TypeError("UI inspection returned non-dict result")
+        except Exception as exc:
+            ui = {"state": "UI_UNKNOWN", "inspection_error": str(exc)}
+        if ui.get("state") != "UI_READY" and not ui.get("modal"):
             self._runtime.increment("ui_blocks")
             return self._error("UI_STATE_UNKNOWN", "Cannot verify SolidWorks UI readiness",
                                stage="preflight", recoverable=True, details={"ui": ui})
@@ -178,8 +183,13 @@ class SolidWorksAutomation:
                       *, mutating: bool = False) -> Dict:
         if not mutating:
             return result
-        ui = detect_modal_dialog()
-        if ui.get("state") == "UI_UNKNOWN":
+        try:
+            ui = detect_modal_dialog()
+            if not isinstance(ui, dict):
+                raise TypeError("UI inspection returned non-dict result")
+        except Exception as exc:
+            ui = {"state": "UI_UNKNOWN", "inspection_error": str(exc)}
+        if ui.get("state") != "UI_READY" and not ui.get("modal"):
             self._runtime.increment("ui_blocks")
             return self._error("UI_STATE_UNKNOWN", "Cannot verify UI after operation",
                                stage="postflight", recoverable=True,
