@@ -70,3 +70,28 @@ class ParametricExportGuards(unittest.TestCase):
             item=self.export("spline",NS(GetCurve=curve))
         self.assertEqual(item["nurbs"]["weights"],[1.,.5])
         self.assertEqual(item["nurbs"]["control_points"],[[0.,0.],[1.,0.]])
+
+    def test_nonnumeric_coordinate(self):
+        self.assertIsNone(self.sw._point_coords(NS(X="invalid",Y=0,Z=0),"mm"))
+
+    def test_nonfinite_coordinates(self):
+        for value in (float("nan"),float("inf"),float("-inf")):
+            with self.subTest(value=value):
+                self.assertIsNone(self.sw._point_coords(NS(X=0,Y=value,Z=0),"mm"))
+
+    def test_missing_single_coordinate(self):
+        self.assertIsNone(self.sw._point_coords(NS(X=1,Y=2),"mm"))
+
+    def test_coordinate_overflow(self):
+        self.assertIsNone(self.sw._point_coords(NS(X=10**400,Y=0,Z=0),"mm"))
+
+    def test_valid_origin_preserved(self):
+        self.assertEqual(self.sw._point_coords(NS(X=0,Y=0,Z=0),"mm"),[0.,0.,0.])
+
+    def test_center_point_analysis(self):
+        segment=NS(GetCenterPoint2=NS(X=.001,Y=.002,Z=0),GetType=1,GetConstrainedStatus=3)
+        sketch=NS(GetSketchSegments=[segment],GetConstrainedStatus=3)
+        self.sw._document_key=Mock(return_value="Part")
+        result=self.sw._analyze_sketch_objects(self.doc,NS(Name="Sketch"),sketch)
+        self.assertEqual(result["status"],"fully_defined")
+        self.assertEqual(len(result["items"]),1)
