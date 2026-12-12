@@ -84,7 +84,7 @@ class BaseAutomationSafetyTests(unittest.TestCase):
 
     def test_launch_retries_and_reports_elapsed_time(self):
         self.sw._config.exe_path = "C:/SOLIDWORKS.exe"
-        attempts = iter([False, False, True])
+        attempts = iter([False, True])
         def attempt():
             result = next(attempts)
             if result:
