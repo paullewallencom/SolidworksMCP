@@ -55,3 +55,7 @@ Batch 60 verified MCP client and approval at 100%, API agent at 99.20%. Added de
 ## Batch 62 (pending Windows verification)
 
 Batch 61 verified 3,110 tests, 96.74% coverage; API agent, settings and effort complete. Claude Code permission registration precedes publication; cancellation guards, captured interrupt target, failed connection cleanup and reader teardown added. SDK callback/session isolation and live validation remain open. Both NumPy warnings persist.
+
+## Batch 62 corrective patch
+
+Windows ran 3,117 tests with one failure: the permission denial response lost its explicit do-not-repeat instruction. Restored that instruction without weakening the existing regression test. Measured coverage 96.77% is provisional until the suite passes; last green baseline Batch 61 (96.74%).

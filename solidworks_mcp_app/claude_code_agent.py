@@ -306,7 +306,8 @@ class ClaudeCodeAgent:
                 if not approved or self._cancelled:
                     await self._publish({"type": "tool_denied", "id": call_id,
                                          "name": name})
-                    return PermissionResultDeny(message="Tool not approved or turn cancelled.")
+                    return PermissionResultDeny(message=("Tool not approved or turn cancelled. Do not run it again. "
+                                                         "Ask what the user would like to do instead."))
                 await self._publish({"type": "tool_approved", "id": call_id})
             if self._cancelled:
                 return PermissionResultDeny(message="Turn cancelled before dispatch.")
