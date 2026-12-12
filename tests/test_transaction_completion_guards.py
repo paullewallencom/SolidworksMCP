@@ -95,7 +95,7 @@ class TransactionCompletionGuards(unittest.TestCase):
             self.assertEqual(manifest["solidworks_version"], "unknown")
             self.assertEqual(path.read_bytes(), b"checkpoint")
 
-    def test_retention_handles_sidecar_removed_after_ownership_check(self):
+    def test_retention_preserves_checkpoint_when_sidecar_is_missing(self):
         with tempfile.TemporaryDirectory() as root:
             old = Path(root) / "old.SLDPRT"
             old.write_bytes(b"old")
@@ -104,21 +104,13 @@ class TransactionCompletionGuards(unittest.TestCase):
                 "schema": "solidworks-mcp/checkpoint/v1",
                 "checkpoint": {"path": str(old)}}), encoding="utf-8")
             new = Path(root) / "new.SLDPRT"
-            original_unlink = Path.unlink
-
-            def unlink(path, *args, **kwargs):
-                if path == old:
-                    # Simulate the sidecar disappearing after retention has
-                    # already validated ownership, but before its cleanup.
-                    original_unlink(sidecar)
-                return original_unlink(path, *args, **kwargs)
-
-            with patch.object(Path, "unlink", unlink):
-                result = self.checkpoint(root, checkpoint={
-                    "path": str(new), "keep_last_n": 1})
+            sidecar.unlink()
+            result = self.checkpoint(root, checkpoint={
+                "path": str(new), "keep_last_n": 1})
             self.assertTrue(result["success"], result)
-            self.assertEqual(result["retention_removed"], [str(old)])
-            self.assertFalse(old.exists())
+            self.assertTrue(result["retention_deferred"])
+            self.assertEqual(result["retention_removed"], [])
+            self.assertEqual(old.read_bytes(), b"old")
             self.assertFalse(sidecar.exists())
             self.assertEqual(new.read_bytes(), b"checkpoint")
             self.assertTrue(Path(result["manifest"]).is_file())

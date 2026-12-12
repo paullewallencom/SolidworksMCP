@@ -208,18 +208,33 @@ class TransactionOperations:
 
     def _create_checkpoint(self, doc, transaction_name: str,
                            checkpoint: Optional[Dict[str, Any]],
-                           snapshot: Dict[str, Any], arguments=None):
+                           snapshot: Dict[str, Any], arguments=None, *,
+                           transaction_id=None, parent_transaction_id=None):
         checkpoint = checkpoint or {}
         if checkpoint.get("mode") == "none":
             return {"success": True, "path": None, "manifest": None}
+        transaction_id = transaction_id or uuid.uuid4().hex
         path = checkpoint.get("path")
         if not path:
             safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", transaction_name)
             path = str(default_state_dir() / "checkpoints" /
-                       f"{int(time.time() * 1000)}_{safe_name}.SLDPRT")
+                       f"{int(time.time() * 1000)}_{transaction_id}_{safe_name}.SLDPRT")
+        path = os.path.abspath(path)
+        manifest_path = path + ".manifest.json"
+        # An orphaned manifest is still recovery evidence. Never reuse it.
+        if os.path.lexists(manifest_path):
+            return {"success": False, "path": path, "manifest": manifest_path,
+                    "error": "Checkpoint manifest already exists"}
         saved = self._save_copy(doc, path)
         if not saved["success"]:
             return saved
+        saved["sha256"] = self._sha256(saved["path"])
+        if saved["sha256"] is None:
+            return dict(saved, success=False,
+                        error="Checkpoint disappeared before manifest creation")
+        journal = {"transaction_id": transaction_id,
+                   "parent_transaction_id": parent_transaction_id,
+                   "state": "prepared"}
         try:
             sw_version = str(com_get(self._sw_app, "RevisionNumber",
                                      default="unknown"))
@@ -228,6 +243,7 @@ class TransactionOperations:
         manifest = {
             "schema": "solidworks-mcp/checkpoint/v1",
             "transaction": transaction_name,
+            "journal": journal,
             "checkpoint": saved,
             "source": {"path": snapshot.get("path"),
                        "sha256": self._sha256(snapshot.get("path"))},
@@ -236,37 +252,50 @@ class TransactionOperations:
             "features": snapshot["features"], "bodies": snapshot["bodies"],
             "arguments": arguments or {}, "created_at": time.time(),
         }
-        manifest_path = saved["path"] + ".manifest.json"
-        atomic_json_write(manifest_path, manifest)
+        try:
+            atomic_json_write(manifest_path, manifest)
+        except Exception as exc:
+            return dict(saved, success=False, manifest=manifest_path,
+                        journal_error=str(exc))
         saved["manifest"] = manifest_path
-        keep_last = max(1, int(checkpoint.get(
-            "keep_last_n", getattr(self._config, "keep_last_n_checkpoints", 10))))
-        directory = Path(saved["path"]).parent
-        # Retain only checkpoints with a matching MCP manifest, never arbitrary parts.
-        def owned(item):
-            try:
-                manifest = json.loads(Path(str(item) + ".manifest.json").read_text(encoding="utf-8"))
-                return (manifest.get("schema") == "solidworks-mcp/checkpoint/v1" and
-                        Path(manifest["checkpoint"]["path"]).resolve() == item.resolve())
-            except (OSError, ValueError, KeyError, TypeError):
-                return False
-        checkpoints = sorted((item for item in directory.glob("*.SLDPRT") if owned(item) and item.resolve() != Path(saved["path"]).resolve()),
-                             key=lambda item: item.stat().st_mtime,
-                             reverse=True)
-        removed = []
-        for old in checkpoints[keep_last - 1:]:
-            try:
-                old.unlink()
-                sidecar = Path(str(old) + ".manifest.json")
-                if sidecar.exists():
-                    sidecar.unlink()
-                removed.append(str(old))
-            except OSError:
-                pass
-        saved["retention_removed"] = removed
+        saved["journal"] = journal
+        # Ownership and age alone cannot establish recovery eligibility.
+        # Keep all copies (including legacy, nested, and failed transactions)
+        # until durable reconciliation and verified recovery exist.
+        saved["retention_removed"] = []
+        saved["retention_deferred"] = True
         self._runtime.last_checkpoint_at = time.time()
         self._runtime.increment("checkpoints_created")
         return saved
+
+    def _record_checkpoint_outcome(self, checkpoint_result, state):
+        """Persist the reported outcome, never a claim of verified restoration.
+
+        A failed outcome write leaves the prepared manifest as recovery evidence.
+        Do not retry CAD or roll back a completed mutation because of a journal
+        I/O failure.
+        """
+        manifest_path = checkpoint_result.get("manifest")
+        if not manifest_path:
+            return
+        try:
+            manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+            if (manifest["schema"] != "solidworks-mcp/checkpoint/v1" or
+                    manifest["journal"] != checkpoint_result["journal"] or
+                    manifest["checkpoint"]["path"] != checkpoint_result["path"] or
+                    manifest["checkpoint"]["sha256"] != checkpoint_result["sha256"]):
+                raise ValueError("Checkpoint manifest ownership changed")
+            if self._sha256(checkpoint_result["path"]) != checkpoint_result["sha256"]:
+                raise ValueError("Checkpoint content changed")
+            journal = dict(checkpoint_result["journal"], state=state,
+                           finished_at=time.time())
+            manifest["journal"] = journal
+            atomic_json_write(manifest_path, manifest)
+        except Exception as exc:
+            checkpoint_result["journal_error"] = str(exc)
+            logger.error("Checkpoint outcome could not be recorded: %s", exc)
+        else:
+            checkpoint_result["journal"] = journal
 
     def _delete_created_features(self, doc, before, after):
         old_ids = {f.get("persistent_id") for f in before["features"]
@@ -483,7 +512,7 @@ class TransactionOperations:
             "Transaction name=%s stage=snapshot_before complete features=%s bodies=%s",
             name, before["feature_count"], before["solid_body_count"])
         tx_id = uuid.uuid4().hex
-        self._runtime.active_transaction_id = tx_id
+        parent_transaction_id = self._runtime.active_transaction_id
         effective_checkpoint = checkpoint
         if save_policy.get("save_checkpoint") is False:
             effective_checkpoint = {"mode": "none"}
@@ -491,130 +520,154 @@ class TransactionOperations:
             effective_checkpoint = dict(checkpoint or {})
             effective_checkpoint["keep_last_n"] = save_policy[
                 "keep_last_n_checkpoints"]
-        logger.info("Transaction id=%s name=%s stage=checkpoint begin mode=%s",
-                    tx_id, name, (effective_checkpoint or {}).get("mode"))
+        self._runtime.active_transaction_id = tx_id
         try:
-            checkpoint_result = self._create_checkpoint(
-                doc, name, effective_checkpoint, before,
-                {"operations": operations, "invariants": invariants})
-        except Exception as exc:
-            self._runtime.active_transaction_id = None
-            return self._error("TRANSACTION_ROLLBACK_FAILED", f"Checkpoint creation failed: {exc}", recoverable=False)
-        logger.info(
-            "Transaction id=%s name=%s stage=checkpoint complete success=%s path=%s",
-            tx_id, name, bool(checkpoint_result.get("success")),
-            checkpoint_result.get("path"))
-        if not checkpoint_result.get("success"):
-            self._runtime.active_transaction_id = None
-            return self._error(
-                "TRANSACTION_ROLLBACK_FAILED",
-                "Could not create the required checkpoint",
-                recoverable=False, details=checkpoint_result)
-        steps = []
-        started = time.monotonic()
-        failure = None
-        logger.info("Transaction id=%s name=%s stage=execute begin steps=%s",
-                    tx_id, name, len(operations))
-        try:
-            for index, operation in enumerate(operations):
-                if self._elapsed_budget_exceeded(started, budget):
-                    self._runtime.increment("budget_exceeded")
+            logger.info("Transaction id=%s name=%s stage=checkpoint begin mode=%s",
+                        tx_id, name, (effective_checkpoint or {}).get("mode"))
+            try:
+                checkpoint_result = self._create_checkpoint(
+                    doc, name, effective_checkpoint, before,
+                    {"operations": operations, "invariants": invariants},
+                    transaction_id=tx_id, parent_transaction_id=parent_transaction_id)
+            except Exception as exc:
+                return self._error("TRANSACTION_ROLLBACK_FAILED", f"Checkpoint creation failed: {exc}", recoverable=False)
+            logger.info(
+                "Transaction id=%s name=%s stage=checkpoint complete success=%s path=%s",
+                tx_id, name, bool(checkpoint_result.get("success")),
+                checkpoint_result.get("path"))
+            if not checkpoint_result.get("success"):
+                return self._error(
+                    "TRANSACTION_ROLLBACK_FAILED",
+                    "Could not create the required checkpoint",
+                    recoverable=False, details=checkpoint_result)
+            steps = []
+            result = None
+            journal_state = "recovery_required"
+            started = time.monotonic()
+            failure = None
+            logger.info("Transaction id=%s name=%s stage=execute begin steps=%s",
+                        tx_id, name, len(operations))
+            try:
+                for index, operation in enumerate(operations):
+                    if self._elapsed_budget_exceeded(started, budget):
+                        self._runtime.increment("budget_exceeded")
+                        failure = self._error(
+                            "BUDGET_EXCEEDED", "Transaction elapsed-time budget exceeded",
+                            details={"step": index})
+                        break
+                    if not isinstance(operation, dict) or "op" not in operation:
+                        failure = self._error("INVALID_PLAN",
+                                              f"Invalid operation at index {index}")
+                        break
+                    if not self._condition_matches(operation.get("when"), steps):
+                        steps.append({"success": True, "skipped": True,
+                                      "message": "condition did not match"})
+                        continue
+                    args = self._resolve_step_refs(operation.get("args", {}), steps)
+                    step_started = time.monotonic()
+                    logger.info(
+                        "Transaction id=%s name=%s step=%s op=%s stage=begin",
+                        tx_id, name, index, operation["op"])
+                    step = self._call_operation(operation["op"], args)
+                    logger.info(
+                        "Transaction id=%s name=%s step=%s op=%s "
+                        "stage=complete success=%s elapsed_ms=%.3f",
+                        tx_id, name, index, operation["op"],
+                        bool(step.get("success")),
+                        (time.monotonic() - step_started) * 1000.0)
+                    step.setdefault("data", {})["step_index"] = index
+                    step["data"]["operation"] = operation["op"]
+                    steps.append(step)
+                    if not step.get("success") and not operation.get(
+                            "continue_on_failure", False):
+                        failure = step
+                        break
+                logger.info("Transaction id=%s name=%s stage=snapshot_after begin",
+                            tx_id, name)
+                after = self._transaction_snapshot(doc)
+                logger.info("Transaction id=%s name=%s stage=snapshot_after complete",
+                            tx_id, name)
+                invariant_failures = [] if failure else self._validate_invariants(
+                    invariants, before, after, steps)
+                if invariant_failures:
                     failure = self._error(
-                        "BUDGET_EXCEEDED", "Transaction elapsed-time budget exceeded",
-                        details={"step": index})
-                    break
-                if not isinstance(operation, dict) or "op" not in operation:
-                    failure = self._error("INVALID_PLAN",
-                                          f"Invalid operation at index {index}")
-                    break
-                if not self._condition_matches(operation.get("when"), steps):
-                    steps.append({"success": True, "skipped": True,
-                                  "message": "condition did not match"})
-                    continue
-                args = self._resolve_step_refs(operation.get("args", {}), steps)
-                step_started = time.monotonic()
-                logger.info(
-                    "Transaction id=%s name=%s step=%s op=%s stage=begin",
-                    tx_id, name, index, operation["op"])
-                step = self._call_operation(operation["op"], args)
-                logger.info(
-                    "Transaction id=%s name=%s step=%s op=%s "
-                    "stage=complete success=%s elapsed_ms=%.3f",
-                    tx_id, name, index, operation["op"],
-                    bool(step.get("success")),
-                    (time.monotonic() - step_started) * 1000.0)
-                step.setdefault("data", {})["step_index"] = index
-                step["data"]["operation"] = operation["op"]
-                steps.append(step)
-                if not step.get("success") and not operation.get(
-                        "continue_on_failure", False):
-                    failure = step
-                    break
-            logger.info("Transaction id=%s name=%s stage=snapshot_after begin",
-                        tx_id, name)
-            after = self._transaction_snapshot(doc)
-            logger.info("Transaction id=%s name=%s stage=snapshot_after complete",
-                        tx_id, name)
-            invariant_failures = [] if failure else self._validate_invariants(
-                invariants, before, after, steps)
-            if invariant_failures:
-                failure = self._error(
-                    "INVARIANT_FAILED", "Transaction invariant failed",
-                    details={"failures": invariant_failures})
-            if failure:
-                rollback = ({"rolled_back": False, "document_restored": False}
-                            if on_failure != "rollback" else
-                            self._rollback_transaction(
-                                doc, before, checkpoint_result.get("path")))
-                code = ((failure.get("data") or {}).get("error") or {}).get(
-                    "code", "INVARIANT_FAILED")
-                result = self._error(
-                    code, f"Transaction '{name}' failed",
+                        "INVARIANT_FAILED", "Transaction invariant failed",
+                        details={"failures": invariant_failures})
+                if failure:
+                    rollback = ({"rolled_back": False, "document_restored": False}
+                                if on_failure != "rollback" else
+                                self._rollback_transaction(
+                                    doc, before, checkpoint_result.get("path")))
+                    code = ((failure.get("data") or {}).get("error") or {}).get(
+                        "code", "INVARIANT_FAILED")
+                    result = self._error(
+                        code, f"Transaction '{name}' failed",
+                        document_restored=rollback.get("document_restored"),
+                        details={"transaction_id": tx_id, "committed": False,
+                                 "rolled_back": rollback.get("rolled_back"),
+                                 "checkpoint": checkpoint_result,
+                                 "changed_objects": self._diff_snapshots(before, after),
+                                 "steps": steps, "cause": failure,
+                                 "rollback": rollback})
+                    return result
+                save_result = None
+                if save_policy.get("save_after_success", True):
+                    save_result = self.save_document()
+                    if save_result.get("success"):
+                        self._runtime.increment("files_saved")
+                        if after["solid_body_count"]:
+                            self._runtime.last_saved_body_at = time.time()
+                if save_result is not None and not save_result.get("success"):
+                    return self._error("TRANSACTION_SAVE_FAILED", "Model changed but final save failed",
+                        details={"transaction_id": tx_id, "committed": False, "model_changed": True,
+                                 "rolled_back": False, "checkpoint": checkpoint_result, "steps": steps,
+                                 "save_result": save_result})
+                result = self._result(
+                    True, f"Transaction '{name}' committed", SwErrors.swSuccess,
+                    {"transaction_id": tx_id, "committed": True,
+                     "rolled_back": False, "checkpoint": checkpoint_result,
+                     "changed_objects": self._diff_snapshots(before, after),
+                     "steps": steps, "invariants": "passed",
+                     "save_result": save_result,
+                     "elapsed_ms": round((time.monotonic() - started) * 1000, 3)})
+                if any(not step.get("success") for step in steps):
+                    journal_state = "recovery_required"
+                elif save_result is None:
+                    journal_state = "completed_unsaved"
+                else:
+                    journal_state = "completed_saved"
+                logger.info("Transaction id=%s name=%s stage=committed", tx_id, name)
+                return result
+            except Exception as exc:
+                after = self._transaction_snapshot(doc)
+                rollback = (self._rollback_transaction(doc, before, checkpoint_result.get("path"))
+                            if on_failure == "rollback" else {"rolled_back": False, "document_restored": False})
+                return self._error(
+                    "COM_MEMBER_MISMATCH", f"Transaction '{name}' crashed: {exc}",
+                    com_hresult=getattr(exc, "hresult", None),
                     document_restored=rollback.get("document_restored"),
                     details={"transaction_id": tx_id, "committed": False,
                              "rolled_back": rollback.get("rolled_back"),
-                             "checkpoint": checkpoint_result,
-                             "changed_objects": self._diff_snapshots(before, after),
-                             "steps": steps, "cause": failure,
+                             "checkpoint": checkpoint_result, "steps": steps,
                              "rollback": rollback})
-                return result
-            save_result = None
-            if save_policy.get("save_after_success", True):
-                save_result = self.save_document()
-                if save_result.get("success"):
-                    self._runtime.increment("files_saved")
-                    if after["solid_body_count"]:
-                        self._runtime.last_saved_body_at = time.time()
-            if save_result is not None and not save_result.get("success"):
-                return self._error("TRANSACTION_SAVE_FAILED", "Model changed but final save failed",
-                    details={"transaction_id": tx_id, "committed": False, "model_changed": True,
-                             "rolled_back": False, "checkpoint": checkpoint_result, "steps": steps,
-                             "save_result": save_result})
-            result = self._result(
-                True, f"Transaction '{name}' committed", SwErrors.swSuccess,
-                {"transaction_id": tx_id, "committed": True,
-                 "rolled_back": False, "checkpoint": checkpoint_result,
-                 "changed_objects": self._diff_snapshots(before, after),
-                 "steps": steps, "invariants": "passed",
-                 "save_result": save_result,
-                 "elapsed_ms": round((time.monotonic() - started) * 1000, 3)})
-            self._runtime.idempotent_put(idempotency_key, result)
-            logger.info("Transaction id=%s name=%s stage=committed", tx_id, name)
-            return result
-        except Exception as exc:
-            after = self._transaction_snapshot(doc)
-            rollback = (self._rollback_transaction(doc, before, checkpoint_result.get("path"))
-                        if on_failure == "rollback" else {"rolled_back": False, "document_restored": False})
-            return self._error(
-                "COM_MEMBER_MISMATCH", f"Transaction '{name}' crashed: {exc}",
-                com_hresult=getattr(exc, "hresult", None),
-                document_restored=rollback.get("document_restored"),
-                details={"transaction_id": tx_id, "committed": False,
-                         "rolled_back": rollback.get("rolled_back"),
-                         "checkpoint": checkpoint_result, "steps": steps,
-                         "rollback": rollback})
+            finally:
+                self._record_checkpoint_outcome(checkpoint_result, journal_state)
+                if result is not None and result.get("success"):
+                    if checkpoint_result.get("journal_error"):
+                        # CAD may already have saved successfully. Preserve that
+                        # evidence, report the journal failure without rollback,
+                        # and cache the error to avoid replaying the mutation.
+                        details = result["data"]
+                        error = self._error(
+                            "TRANSACTION_JOURNAL_FAILED",
+                            "CAD operations reported completion but the checkpoint "
+                            "outcome could not be persisted; do not retry automatically",
+                            stage="journal", recoverable=False, details=details)
+                        result.clear()
+                        result.update(error)
+                    self._runtime.idempotent_put(idempotency_key, result)
         finally:
-            self._runtime.active_transaction_id = None
+            self._runtime.active_transaction_id = parent_transaction_id
 
     @staticmethod
     def _diff_snapshots(before, after):

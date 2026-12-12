@@ -139,7 +139,9 @@ class TransactionSafetyTests(unittest.TestCase):
             self.assertTrue(result["success"])
             self.assertTrue(new.exists())
             self.assertTrue(unrelated.exists())
-            self.assertFalse(old.exists())
+            self.assertEqual(old.read_bytes(), b"old")
+            self.assertTrue(Path(str(old)+".manifest.json").exists())
+            self.assertTrue(result["retention_deferred"])
 
     def test_plan_does_not_mutate_input(self):
         operations = [{"op":"shell","args":{"thickness":2}}]

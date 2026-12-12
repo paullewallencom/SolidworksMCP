@@ -20,7 +20,7 @@ class CheckpointFailureGuards(unittest.TestCase):
         self.after = copy.deepcopy(self.before)
         self.after["features"] = [{"name": "New", "type": "Boss"}]
 
-    def test_retention_unlink_failure_preserves_checkpoint(self):
+    def test_retention_never_attempts_to_unlink_unresolved_checkpoint(self):
         with tempfile.TemporaryDirectory() as root:
             old = Path(root)/"old.SLDPRT"
             old.write_bytes(b"old")
@@ -32,14 +32,10 @@ class CheckpointFailureGuards(unittest.TestCase):
                 Path(path).write_bytes(b"new")
                 return {"success":True,"path":path}
             self.sw._save_copy = save
-            original = Path.unlink
-            def unlink(path, *args, **kwargs):
-                if path == old:
-                    raise PermissionError("locked checkpoint")
-                return original(path, *args, **kwargs)
-            with patch.object(Path, "unlink", unlink):
+            with patch.object(Path, "unlink", side_effect=AssertionError("unsafe deletion")) as unlink:
                 result = self.sw._create_checkpoint(self.doc, "test",
                     {"path":str(new),"keep_last_n":1}, self.before)
+            unlink.assert_not_called()
             self.assertTrue(result["success"])
             self.assertEqual(result["retention_removed"], [])
             self.assertEqual(old.read_bytes(), b"old")
