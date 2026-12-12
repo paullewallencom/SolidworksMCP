@@ -161,7 +161,7 @@ class SolidWorksAutomation:
                 raise TypeError("UI inspection returned non-dict result")
         except Exception as exc:
             ui = {"state": "UI_UNKNOWN", "inspection_error": str(exc)}
-        if ui.get("state") != "UI_READY":
+        if ui.get("state") != "UI_READY" and not ui.get("modal"):
             self._runtime.increment("ui_blocks")
             return self._error("UI_STATE_UNKNOWN", "Cannot verify SolidWorks UI readiness",
                                stage="preflight", recoverable=True, details={"ui": ui})
@@ -189,7 +189,7 @@ class SolidWorksAutomation:
                 raise TypeError("UI inspection returned non-dict result")
         except Exception as exc:
             ui = {"state": "UI_UNKNOWN", "inspection_error": str(exc)}
-        if ui.get("state") != "UI_READY":
+        if ui.get("state") != "UI_READY" and not ui.get("modal"):
             self._runtime.increment("ui_blocks")
             return self._error("UI_STATE_UNKNOWN", "Cannot verify UI after operation",
                                stage="postflight", recoverable=True,
