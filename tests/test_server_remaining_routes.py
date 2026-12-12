@@ -109,3 +109,45 @@ class DiagnosticContracts(unittest.TestCase):
             result = server._execute_python_async("pass", {"max_runtime_sec": 7}, {"max_rebuilds": 2})
         self.assertTrue(result["success"])
         self.assertEqual(submit.call_args.kwargs["watchdog"], {"max_runtime_sec": 7})
+
+
+class ServerInitializationContracts(unittest.TestCase):
+    def test_direct_entrypoint_with_log_fallback(self):
+        import logging
+        import tempfile
+        from pathlib import Path
+
+        # Execute the actual module source in an independent namespace.
+        # Never reload the shared server or start a real stdio transport.
+        source = Path(server.__file__)
+        config = Mock(log_file="custom.log")
+        handler = Mock()
+        transport = Mock()
+        transport.list_tools.return_value = lambda fn: fn
+        transport.call_tool.return_value = lambda fn: fn
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("solidworks_mcp.config.get_config", return_value=config), patch("solidworks_mcp.automation.SolidWorksAutomation"), patch("solidworks_mcp.automation.jobs.JobManager"), patch("mcp.server.Server", return_value=transport), patch("logging.FileHandler", side_effect=[OSError("denied"), handler]) as file_handler, patch("logging.basicConfig") as configure, patch("tempfile.gettempdir", return_value=directory), patch("asyncio.run") as run:
+                namespace = {"__name__": "__main__", "__package__": "solidworks_mcp", "__file__": str(source)}
+                try:
+                    exec(compile(source.read_bytes(), str(source), "exec"), namespace)
+                    self.assertEqual(namespace["LOG_FILE"], root / "SolidworksMCP" / "custom.log")
+                    self.assertEqual(file_handler.call_count, 2)
+                    self.assertEqual(configure.call_args.kwargs["handlers"], [handler])
+                    run.assert_called_once()
+                finally:
+                    if run.called:
+                        run.call_args.args[0].close()
+
+
+class GenericDispatchContracts(unittest.TestCase):
+    setUp = fixtures.ServerDispatchTests.setUp
+    invoke = fixtures.ServerDispatchTests.invoke
+
+    def test_generic_capability_route(self):
+        expected = {"success": True, "message": "Capabilities", "data": {"version": "test"}}
+        with patch.object(server, "dispatch_new_tool", return_value=expected) as dispatch:
+            header, data = self.invoke("get_capabilities", {})
+        dispatch.assert_called_once_with(self.sw, "get_capabilities", {})
+        self.assertEqual(header, "[SUCCESS] Capabilities")
+        self.assertEqual(data["version"], "test")
