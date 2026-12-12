@@ -862,7 +862,10 @@ class AssemblyOperations:
             if err:
                 return err
 
-            components = self._iter_components(doc, top_level_only=True)
+            raw_components = com_get(doc, "GetComponents", False, default=None)
+            if raw_components is None:
+                return self._result(False, "Component enumeration unavailable", SwErrors.swUnknownError)
+            components = [c for c in raw_components if c is not None]
             if len(components) < 2:
                 return self._result(True,
                     "Fewer than two components; nothing to check",
@@ -886,12 +889,17 @@ class AssemblyOperations:
                     f"Interference check failed: {exc}",
                     SwErrors.swUnknownError)
 
+            if result is None or isinstance(result, bool) or (isinstance(result, tuple) and (not result or result[0] is None or isinstance(result[0], bool))):
+                return self._result(False, "Interference count unavailable", SwErrors.swUnknownError)
             if isinstance(result, tuple):
-                count = int(result[0] or 0)
+                count = int(result[0])
                 comp_array = result[1] if len(result) > 1 else None
                 face_array = result[2] if len(result) > 2 else None
             else:
-                count, comp_array, face_array = int(result or 0), None, None
+                count, comp_array, face_array = int(result), None, None
+            raw_count = result[0] if isinstance(result, tuple) else result
+            if count < 0 or float(raw_count) != count:
+                return self._result(False, "Invalid interference count", SwErrors.swUnknownError)
 
             unit_str = unit or self._units.default_unit.value
             interferences = []
