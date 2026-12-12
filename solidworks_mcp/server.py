@@ -650,8 +650,11 @@ def _dispatch_two_phase_body_comparison(automation,
             "INVALID_PLAN", "reference_image and screenshot_path are required")
 
     budget = dict(original.get("budget") or {})
-    total_timeout = float(budget.get("max_elapsed_sec", 300))
-    if total_timeout <= 0:
+    try:
+        total_timeout = float(budget.get("max_elapsed_sec", 300))
+    except (TypeError, ValueError):
+        return automation._error("INVALID_PLAN", "Invalid body comparison time budget")
+    if not (0 < total_timeout < float("inf")):
         return automation._error(
             "BUDGET_EXCEEDED", "Body comparison time budget is exhausted",
             details={"limit": "max_elapsed_sec", "allowed": total_timeout})
@@ -686,6 +689,7 @@ def _dispatch_two_phase_body_comparison(automation,
     mesh_context = None
     visibility_before = {}
     visibility_restored = True
+    restore_errors = []
     selected_names = list(requested_bodies)
     body_objects = {}
     doc = None
@@ -707,9 +711,15 @@ def _dispatch_two_phase_body_comparison(automation,
         if not selected_names:
             return automation._error(
                 "INVARIANT_FAILED", "Document has no solid bodies")
-        visibility_before = {
-            name: bool(com_get(body, "Visible", default=True))
-            for name, body in body_objects.items()}
+        # Do not modify any body unless every original visibility is known.
+        for name, body in body_objects.items():
+            visible = com_get(body, "Visible", default=None)
+            if visible is None:
+                return automation._error(
+                    "INVARIANT_FAILED",
+                    f"Could not read original visibility of body '{name}'",
+                    details={"body": name})
+            visibility_before[name] = bool(visible)
 
     logger.info("Body comparison stage=com_screenshot begin")
     try:
@@ -721,6 +731,12 @@ def _dispatch_two_phase_body_comparison(automation,
                 doc.GraphicsRedraw2()
             except Exception:
                 pass
+            # HideBody is a void COM call; verify isolation before capture.
+            for name, body in body_objects.items():
+                actual = com_get(body, "Visible", default=None)
+                if actual is None or bool(actual) != (name in selected_set):
+                    raise RuntimeError(
+                        f"Could not verify isolated visibility of body '{name}'")
         shot = automation.take_screenshot(
             screenshot_path, orientation=orientation,
             zoom_to_bodies=(selected_names if candidate_source == "native_mesh"
@@ -733,26 +749,32 @@ def _dispatch_two_phase_body_comparison(automation,
             f"Body silhouette screenshot failed: {exc}")
     finally:
         if candidate_source == "native_mesh":
-            restore_errors = []
             for name, body in body_objects.items():
                 try:
                     body.HideBody(not visibility_before[name])
                 except Exception as exc:
                     restore_errors.append(f"{name}: {exc}")
+            try:
+                doc.GraphicsRedraw2()
+            except Exception:
+                pass
+            # A silent failure to restore is just as unsafe as an exception.
+            for name, body in body_objects.items():
+                actual = com_get(body, "Visible", default=None)
+                if actual is None or bool(actual) != visibility_before[name]:
+                    restore_errors.append(f"{name}: visibility read-back mismatch")
             visibility_restored = not restore_errors
             if restore_errors:
                 logger.error(
                     "Body comparison visibility restore failed: %s",
                     restore_errors)
-            try:
-                doc.GraphicsRedraw2()
-            except Exception:
-                pass
     shot_data = shot.get("data") or {}
+    shot["data"] = shot_data
     shot_data["visibility_isolation"] = {
         "selected_bodies": selected_names,
         "previous_visibility": visibility_before,
         "restored": visibility_restored,
+        "restore_errors": restore_errors,
     }
     if (not shot.get("success") or shot_data.get("frame_unreadable") or
             not visibility_restored):
