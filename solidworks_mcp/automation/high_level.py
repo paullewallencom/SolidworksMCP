@@ -580,8 +580,10 @@ class HighLevelOperations:
         try:
             if doc.SketchManager.ActiveSketch is not None:
                 doc.SketchManager.InsertSketch(True)
-        except Exception:
-            pass
+                if doc.SketchManager.ActiveSketch is not None:
+                    return self._error("SKETCH_OPEN_CONTOUR", "Active sketch could not be closed before sweep")
+        except Exception as exc:
+            return self._error("COM_MEMBER_MISMATCH", f"Could not close active sketch: {exc}")
         path_feature = self._find_sketch_feature(doc, path_sketch)
         if path_feature is None:
             return self._error(
