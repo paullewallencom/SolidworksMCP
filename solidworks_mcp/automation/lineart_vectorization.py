@@ -123,9 +123,12 @@ def capability_report() -> Dict[str, Any]:
         exists = path.is_file()
         verified = False
         if exists:
-            stat = path.stat()
-            verified = _verified_file(
-                str(path), stat.st_size, stat.st_mtime_ns, spec["sha256"])
+            try:
+                stat = path.stat()
+                verified = _verified_file(
+                    str(path), stat.st_size, stat.st_mtime_ns, spec["sha256"])
+            except OSError:
+                verified = False
         files[name] = {
             "path": str(path), "exists": exists,
             "sha256_verified": verified, "source": spec["source"],
