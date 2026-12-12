@@ -1106,6 +1106,8 @@ class AssemblyOperations:
                     f"Component '{name}' already references {path}",
                     SwErrors.swInvalidInput, {"path": before_path})
 
+            before_names = {self._component_info(c)["name"] for c in self._iter_components(doc, True)
+                            if os.path.normcase(os.path.abspath(com_get(c, "GetPathName", default="") or "")) == os.path.normcase(path)}
             self._preload_component_document(path, configuration)
 
             doc.ClearSelection2(True)
@@ -1133,7 +1135,8 @@ class AssemblyOperations:
             replaced = [c for c in self._iter_components(doc, True)
                         if os.path.normcase(os.path.abspath(
                             com_get(c, "GetPathName", default="") or ""))
-                        == os.path.normcase(path)]
+                        == os.path.normcase(path)
+                        and self._component_info(c)["name"] not in before_names]
             if not replaced:
                 return self._result(False,
                     f"Component '{name}' still references "
