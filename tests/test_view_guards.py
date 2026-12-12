@@ -363,3 +363,192 @@ class ViewGuardTests(unittest.TestCase):
         self.sw._find_sw_frame_window = lambda:None
         with patch("PIL.ImageGrab.grab",side_effect=RuntimeError("grab failed")):
             self.assertFalse(self.sw._capture_sw_window("unused.png",False,None,None)["success"])
+
+
+    def test_assign_valid_transform(self):
+        self.sw._sw_app = NS(GetMathUtility=lambda:NS())
+        view = NS()
+        transform = object()
+        with patch.object(vw,"typed",return_value=NS(CreateTransform=lambda a:transform)),patch.object(vw.win32com.client,"VARIANT",return_value=None):
+            self.sw._assign_view_basis(NS(ActiveView=view),self.sw._orientation_basis(self.identity))
+        self.assertIs(view.Orientation3,transform)
+
+    def test_empty_geometry_fit_success(self):
+        self.sw._fit_target_points = lambda d:([],"empty_geometry")
+        self.sw._redraw_view = Mock()
+        doc = NS(ViewZoomtofit2=Mock())
+        result = self.sw._fit_active_working_geometry(doc)
+        self.assertTrue(result["verified"])
+        doc.ViewZoomtofit2.assert_called_once()
+
+    def test_fit_first_operation_verified(self):
+        self.sw._fit_target_points = lambda d:(self.points,"active_sketch")
+        self.sw._solidworks_window_minimized = lambda:False
+        self.sw._zoom_to_points = Mock()
+        self.sw._redraw_view = Mock()
+        self.sw._fit_measurement = Mock(return_value={"verified":True})
+        result = self.sw._fit_active_working_geometry(self.doc)
+        self.assertTrue(result["verified"])
+        self.assertEqual(len(result["attempts"]),1)
+
+    def test_fit_final_correction_preserves_translation(self):
+        self.sw._fit_target_points = lambda d:(self.points,"active_sketch")
+        self.sw._solidworks_window_minimized = lambda:False
+        self.sw._sw_app = NS(RunCommand=lambda *a:True)
+        self.sw._zoom_to_points = Mock()
+        self.sw._redraw_view = Mock()
+        failed = {"verified":False,"dominant_fill_ratio":0.2}
+        self.sw._fit_measurement = Mock(side_effect=[failed]*7+[{"verified":True}])
+        translation = object()
+        doc = NS(ActiveView=NS(Scale2=1,Translation3=translation),ViewZoomtofit2=Mock())
+        result = self.sw._fit_active_working_geometry(doc)
+        self.assertTrue(result["verified"])
+        self.assertIs(doc.ActiveView.Translation3,translation)
+        self.assertTrue(result["attempts"][-1]["translation_preserved"])
+
+    def test_fit_final_correction_failure(self):
+        self.sw._fit_target_points = lambda d:(self.points,"active_sketch")
+        self.sw._solidworks_window_minimized = lambda:False
+        self.sw._sw_app = NS(RunCommand=lambda *a:True)
+        self.sw._zoom_to_points = Mock()
+        self.sw._redraw_view = Mock()
+        failed = {"verified":False,"dominant_fill_ratio":0.2}
+        self.sw._fit_measurement = Mock(side_effect=[failed]*7+[RuntimeError("readback")])
+        result = self.sw._fit_active_working_geometry(NS(ActiveView=NS(Scale2=1),ViewZoomtofit2=Mock()))
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["attempts"][-1]["error"],"readback")
+
+    def test_named_view_redraw_failure(self):
+        doc = NS(ShowNamedView2=lambda *a:None,GraphicsRedraw2=Mock(side_effect=RuntimeError("redraw")))
+        self.assertTrue(self.sw._apply_named_view(doc,"front"))
+
+    def test_set_named_view_with_fit_and_redraw_failures(self):
+        self.sw.doc = NS(ShowNamedView2=lambda *a:None,ViewZoomtofit2=Mock(side_effect=RuntimeError("fit")),GraphicsRedraw2=Mock(side_effect=RuntimeError("redraw")))
+        result = self.sw.set_view_orientation("front")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["orientation"],"front")
+
+    def test_set_view_outer_exception(self):
+        self.sw.get_active_doc = Mock(side_effect=RuntimeError("COM"))
+        self.assertFalse(self.sw.set_view_orientation()["success"])
+
+    def prepare_normal(self,verified=False):
+        basis = self.sw._orientation_basis(self.identity)
+        target = dict(basis,side="positive",up_axis="y")
+        self.sw._active_sketch_basis = lambda d:(NS(Name="Sketch"),dict(basis,x=[1,0,0],y=[0,1,0],normal=[0,0,1]))
+        self.sw._active_view_state = Mock(return_value=(None,basis))
+        self.sw._normal_to_target = lambda *a:target
+        self.sw._normal_to_measurement = Mock(return_value={"verified":verified,"actual_axes":{},"angular_error_deg":0 if verified else 90})
+        self.sw._redraw_view = Mock()
+        self.sw._assign_view_basis = Mock()
+
+    def test_normal_matrix_failure_without_native(self):
+        self.prepare_normal()
+        self.sw._assign_view_basis.side_effect = RuntimeError("matrix")
+        result = self.sw.orient_normal_to_active_sketch(prefer_native=False,zoom_to_fit=False)
+        self.assertFalse(result["success"])
+        self.assertEqual(self.sw._assign_view_basis.call_count,2)
+        self.assertEqual(result["data"]["attempts"][-1]["error"],"matrix")
+
+    def test_normal_native_command_and_readback_failure(self):
+        self.prepare_normal()
+        self.sw._sw_app = NS(IsCommandEnabled=lambda *a:True,RunCommand=lambda *a:False)
+        self.sw._active_view_state.side_effect = [(None,{}),RuntimeError("readback"),(None,{}),(None,{})]
+        original = vw.com_get
+        def read(obj,name,*args,**kwargs):
+            if name == "RunCommand":
+                raise RuntimeError("native")
+            return original(obj,name,*args,**kwargs)
+        with patch.object(vw,"com_get",side_effect=read):
+            result = self.sw.orient_normal_to_active_sketch(zoom_to_fit=False)
+        self.assertFalse(result["success"])
+        self.assertEqual(result["data"]["attempts"][0]["error"],"readback")
+        self.assertEqual(result["data"]["native_command"]["return_value"],"error: native")
+
+    def test_normal_native_enabled_read_failure(self):
+        self.prepare_normal()
+        original = vw.com_get
+        def read(obj,name,*args,**kwargs):
+            if name == "IsCommandEnabled":
+                raise RuntimeError("native")
+            return original(obj,name,*args,**kwargs)
+        with patch.object(vw,"com_get",side_effect=read):
+            result = self.sw.orient_normal_to_active_sketch(zoom_to_fit=False)
+        self.assertFalse(result["success"])
+        self.assertFalse(result["data"]["native_command"]["enabled"])
+
+    def test_normal_fit_verification_failure(self):
+        self.prepare_normal(True)
+        self.sw._fit_active_working_geometry = Mock(return_value={"verified":False})
+        result = self.sw.orient_normal_to_active_sketch()
+        self.assertFalse(result["success"])
+        self.assertTrue(result["data"]["normal_to_verified"])
+
+    def test_normal_post_fit_readback_failure(self):
+        self.prepare_normal(True)
+        self.sw._fit_active_working_geometry = Mock(return_value={"verified":True})
+        self.sw._active_view_state.side_effect = [(None,{}),RuntimeError("readback")]
+        result = self.sw.orient_normal_to_active_sketch()
+        self.assertFalse(result["success"])
+        self.assertEqual(result["data"]["attempts"][-1]["method"],"post_fit_orientation_readback")
+
+    def test_normal_outer_exception_and_auto_wrapper(self):
+        self.sw._active_sketch_basis = Mock(side_effect=RuntimeError("sketch"))
+        self.assertFalse(self.sw._auto_normal_to(self.doc)["success"])
+        self.sw.orient_normal_to_active_sketch = Mock(return_value={"success":True})
+        self.assertTrue(self.sw._auto_normal_to(self.doc)["success"])
+
+    def test_viewport_rgb_existing_directory(self):
+        from PIL import Image
+        self.sw._find_sw_frame_window = lambda:1
+        self.sw._sw_viewport_screen_rect = lambda h:[0,0,40,30]
+        self.sw._bring_sw_to_front = Mock()
+        self.sw._check_frame_readability = lambda p:None
+        with tempfile.TemporaryDirectory() as tmp,patch("PIL.ImageGrab.grab",return_value=Image.new("RGB",(40,30))):
+            self.assertTrue(self.sw._capture_sw_viewport(str(Path(tmp)/"capture.png"),False,None,None)["success"])
+
+    def test_missing_pillow_full_window(self):
+        import builtins
+        original = builtins.__import__
+        def importing(name,*args,**kwargs):
+            if name == "PIL":
+                raise ImportError("Pillow unavailable")
+            return original(name,*args,**kwargs)
+        with patch("builtins.__import__",side_effect=importing):
+            self.assertFalse(self.sw._capture_sw_window("unused.png",False,None,None)["success"])
+
+    def test_missing_pillow_model_compression(self):
+        import builtins
+        original = builtins.__import__
+        def importing(name,*args,**kwargs):
+            if name == "PIL":
+                raise ImportError("Pillow unavailable")
+            return original(name,*args,**kwargs)
+        def save(path,*args):
+            Path(path).write_bytes(b"image")
+        self.sw._check_frame_readability = lambda p:None
+        with tempfile.TemporaryDirectory() as tmp,patch("builtins.__import__",side_effect=importing):
+            result = self.sw._capture_model_image(NS(SaveAs3=save),str(Path(tmp)/"capture.png"),True,None,None)
+        self.assertFalse(result["data"]["compressed"])
+
+    def test_foreground_no_matching_window(self):
+        import win32gui
+        with patch.object(win32gui,"EnumWindows",side_effect=lambda cb,arg:cb(1,arg)),patch.object(win32gui,"IsWindowVisible",return_value=True),patch.object(win32gui,"GetWindowRect",return_value=(100,100,200,200)),patch.object(win32gui,"ShowWindow") as show:
+            self.sw._bring_sw_to_front(0,0)
+        show.assert_not_called()
+
+    def test_foreground_enumeration_failure(self):
+        import win32gui
+        with patch.object(win32gui,"EnumWindows",side_effect=RuntimeError("enumeration")):
+            self.sw._bring_sw_to_front(0,0)
+
+    def test_full_window_png(self):
+        from PIL import Image
+        self.sw._sw_app = NS(FrameWidth=40,FrameHeight=30)
+        self.sw._bring_sw_to_front = Mock()
+        self.sw._find_sw_frame_window = lambda:None
+        with tempfile.TemporaryDirectory() as tmp,patch("PIL.ImageGrab.grab",return_value=Image.new("RGB",(40,30))):
+            path = Path(tmp)/"capture.png"
+            self.assertTrue(self.sw._capture_sw_window(str(path),False,None,None)["success"])
+            with Image.open(path) as image:
+                self.assertEqual(image.format,"PNG")
