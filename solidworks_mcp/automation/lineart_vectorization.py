@@ -478,8 +478,10 @@ def _stroke_edge_paths(mask, edge_side, min_length_px, max_paths):
         if edge_side != "both" and role != edge_side:
             continue
         points = contour[:, 0, :].astype(float).tolist()
-        if points:
-            points.append(points[0])
+        if not points:
+            discarded += 1
+            continue
+        points.append(points[0])
         length = _path_length(points)
         if length < min_length_px:
             discarded += 1
