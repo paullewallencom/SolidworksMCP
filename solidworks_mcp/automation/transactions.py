@@ -151,6 +151,28 @@ class TransactionOperations:
             "captured_at": time.time(),
         }
 
+    @staticmethod
+    def _transaction_identity(doc):
+        """Read evidence without reconnecting, activating or changing a model."""
+        manager = com_get(doc, "ConfigurationManager", default=None)
+        configuration = com_get(manager, "ActiveConfiguration", default=None)
+        return {
+            "path": com_get(doc, "GetPathName", default=None),
+            "title": com_get(doc, "GetTitle", default=None),
+            "document_type": com_get(doc, "GetType", default=None),
+            "configuration": com_get(configuration, "Name", default=None),
+        }
+
+    @staticmethod
+    def _identity_complete(identity):
+        # Drawings need sheet and referenced-document identity, not merely a
+        # matching title. Unsaved and unreadable identities are also unknown.
+        return (isinstance(identity, dict) and
+                all(isinstance(identity.get(key), str) and identity[key]
+                    for key in ("path", "title", "configuration")) and
+                type(identity.get("document_type")) is int and
+                identity["document_type"] in (1, 2))
+
     def _save_copy(self, doc, path: str) -> Dict[str, Any]:
         path = os.path.abspath(path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -247,6 +269,7 @@ class TransactionOperations:
             "checkpoint": saved,
             "source": {"path": snapshot.get("path"),
                        "sha256": self._sha256(snapshot.get("path"))},
+            "source_identity": snapshot.get("identity"),
             "solidworks_version": sw_version, "mcp_version": MCP_VERSION,
             "unit": self._units.default_unit.value,
             "features": snapshot["features"], "bodies": snapshot["bodies"],
@@ -259,6 +282,8 @@ class TransactionOperations:
                         journal_error=str(exc))
         saved["manifest"] = manifest_path
         saved["journal"] = journal
+        saved["source_identity"] = snapshot.get("identity")
+        saved["source_path"] = snapshot.get("path")
         # Ownership and age alone cannot establish recovery eligibility.
         # Keep all copies (including legacy, nested, and failed transactions)
         # until durable reconciliation and verified recovery exist.
@@ -267,6 +292,20 @@ class TransactionOperations:
         self._runtime.last_checkpoint_at = time.time()
         self._runtime.increment("checkpoints_created")
         return saved
+
+    def _validated_checkpoint_manifest(self, checkpoint_result):
+        """Check the prepared record and copy against captured ownership data."""
+        manifest = json.loads(Path(checkpoint_result["manifest"]).read_text(encoding="utf-8"))
+        if (manifest["schema"] != "solidworks-mcp/checkpoint/v1" or
+                manifest["journal"] != checkpoint_result["journal"] or
+                manifest["checkpoint"]["path"] != checkpoint_result["path"] or
+                manifest["checkpoint"]["sha256"] != checkpoint_result["sha256"] or
+                manifest["source_identity"] != checkpoint_result["source_identity"] or
+                manifest["source"]["path"] != checkpoint_result["source_path"]):
+            raise ValueError("Checkpoint manifest ownership changed")
+        if self._sha256(checkpoint_result["path"]) != checkpoint_result["sha256"]:
+            raise ValueError("Checkpoint content changed")
+        return manifest
 
     def _record_checkpoint_outcome(self, checkpoint_result, state):
         """Persist the reported outcome, never a claim of verified restoration.
@@ -279,14 +318,7 @@ class TransactionOperations:
         if not manifest_path:
             return
         try:
-            manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-            if (manifest["schema"] != "solidworks-mcp/checkpoint/v1" or
-                    manifest["journal"] != checkpoint_result["journal"] or
-                    manifest["checkpoint"]["path"] != checkpoint_result["path"] or
-                    manifest["checkpoint"]["sha256"] != checkpoint_result["sha256"]):
-                raise ValueError("Checkpoint manifest ownership changed")
-            if self._sha256(checkpoint_result["path"]) != checkpoint_result["sha256"]:
-                raise ValueError("Checkpoint content changed")
+            manifest = self._validated_checkpoint_manifest(checkpoint_result)
             journal = dict(checkpoint_result["journal"], state=state,
                            finished_at=time.time())
             manifest["journal"] = journal
@@ -296,23 +328,6 @@ class TransactionOperations:
             logger.error("Checkpoint outcome could not be recorded: %s", exc)
         else:
             checkpoint_result["journal"] = journal
-
-    def _delete_created_features(self, doc, before, after):
-        old_ids = {f.get("persistent_id") for f in before["features"]
-                   if f.get("persistent_id")}
-        old_names = {f["name"] for f in before["features"]}
-        created = [f for f in after["features"] if
-                   ((f.get("persistent_id") and f["persistent_id"] not in old_ids)
-                    or (not f.get("persistent_id") and f["name"] not in old_names))]
-        deleted = []
-        failed = []
-        for item in reversed(created):
-            result = self.delete_feature(item["name"], delete_absorbed=True)
-            if result.get("success"):
-                deleted.append(item["name"])
-            else:
-                failed.append(item["name"])
-        return deleted, failed
 
     @staticmethod
     def _snapshots_equivalent(left, right):
@@ -324,37 +339,92 @@ class TransactionOperations:
                 and left["solid_body_count"] == right["solid_body_count"]
                 and left.get("active_sketch") == right.get("active_sketch"))
 
-    def _rollback_transaction(self, doc, before, checkpoint_path):
-        after = self._transaction_snapshot(doc)
-        deleted, failed = self._delete_created_features(doc, before, after)
+    def _inspect_recovery_identity(self, doc, before):
+        expected = before.get("identity")
+        evidence = {"expected": expected, "observed": None}
         try:
-            started = time.perf_counter()
-            com_get(doc, "EditRebuild3", default=False)
-            self.record_rebuild(time.perf_counter() - started)
-        except Exception:
-            pass
-        current = self._transaction_snapshot(doc)
-        restored = self._snapshots_equivalent(before, current)
-        fallback = False
-        fallback_error = None
-        if not restored and checkpoint_path and os.path.exists(checkpoint_path):
-            fallback = True
-            title = self._get_doc_title(doc)
+            if not self._identity_complete(expected) or before.get("path") != expected["path"]:
+                evidence["status"] = "original_identity_unavailable"
+            else:
+                ui = detect_modal_dialog()
+                if ui.get("modal"):
+                    evidence["status"] = "modal_blocked"
+                elif ui.get("state") != "UI_READY":
+                    evidence["status"] = "ui_state_unknown"
+                else:
+                    # get_active_doc() may reconnect or launch SOLIDWORKS. A
+                    # recovery observation must never do that or activate a model.
+                    active = com_get(self._sw_app, "ActiveDoc", default=None)
+                    if active is None:
+                        evidence["status"] = "active_document_unavailable"
+                    else:
+                        observed = self._transaction_identity(active)
+                        evidence["observed"] = observed
+                        if not self._identity_complete(observed):
+                            evidence["status"] = "active_identity_unavailable"
+                        elif expected != observed:
+                            evidence["status"] = "identity_mismatch"
+                        elif active is not doc:
+                            # Matching metadata is not proof of native identity.
+                            evidence["status"] = "wrapper_unconfirmed"
+                        else:
+                            evidence["status"] = "observed_match"
+        except Exception as exc:
+            evidence.update(status="inspection_failed", error=str(exc))
+        return evidence
+
+    def _inspect_recovery_checkpoint(self, checkpoint_result, before):
+        evidence = {"path": checkpoint_result.get("path")}
+        if not evidence["path"]:
+            evidence["status"] = "not_available"
+        elif not checkpoint_result.get("manifest"):
+            evidence["status"] = "unverified"
+        else:
             try:
-                self._sw_app.CloseDoc(title)
-                opened = self.open_document(checkpoint_path)
-                if opened.get("success"):
-                    restored_doc, err = self.get_active_doc()
-                    if err is None:
-                        current = self._transaction_snapshot(restored_doc)
-                        restored = self._snapshots_equivalent(before, current)
+                manifest = self._validated_checkpoint_manifest(checkpoint_result)
+                if (manifest.get("source_identity") != before.get("identity") or
+                        manifest["source"]["path"] != before.get("path")):
+                    raise ValueError("Checkpoint source identity changed")
             except Exception as exc:
-                fallback_error = str(exc)
-        self._runtime.increment("rollbacks")
-        return {"rolled_back": bool(restored), "document_restored": restored,
-                "deleted_features": deleted, "delete_failures": failed,
-                "checkpoint_reopened": fallback,
-                "fallback_error": fallback_error, "current": current}
+                evidence.update(status="invalid", error=str(exc))
+            else:
+                # A matching hash describes bytes, not CAD reopenability.
+                evidence["status"] = "hash_matches"
+        return evidence
+
+    def _rollback_transaction(self, doc, before, checkpoint_result, after=None):
+        """Defer mutation until original identity and restoration are provable.
+
+        Feature names and coarse snapshots cannot establish which objects were
+        created by a transaction or whether pre-existing geometry is intact.
+        Never delete features, rebuild, close the original, activate a copy, or
+        save during uncertain recovery. Report only observations already
+        available and lightweight read-only identity/checkpoint diagnostics.
+        """
+        identity = self._inspect_recovery_identity(doc, before)
+        checkpoint = self._inspect_recovery_checkpoint(checkpoint_result, before)
+        snapshot_matches = None
+        snapshot_error = None
+        if after is not None:
+            try:
+                snapshot_matches = self._snapshots_equivalent(before, after)
+            except Exception as exc:
+                snapshot_error = str(exc)
+        self._runtime.increment("transaction_recoveries_deferred")
+        return {"rolled_back": False, "document_restored": False,
+                "recovery_required": True, "automatic_rollback_deferred": True,
+                "deleted_features": [], "delete_failures": [],
+                "checkpoint_reopened": False,
+                "fallback_error": "Automatic restore deferred; inspect the preserved "
+                                  "original document and checkpoint before recovery",
+                "current": after, "snapshot_matches": snapshot_matches,
+                "snapshot_error": snapshot_error,
+                "identity": identity, "checkpoint_evidence": checkpoint}
+
+    @staticmethod
+    def _leave_partial_recovery():
+        return {"rolled_back": False, "document_restored": False,
+                "recovery_required": True, "automatic_rollback_deferred": True}
 
     def _call_operation(self, name: str, args: Dict[str, Any]) -> Dict:
         if name not in self.PLAN_OPERATIONS:
@@ -508,6 +578,7 @@ class TransactionOperations:
                 return save_before_result
         logger.info("Transaction name=%s stage=snapshot_before begin", name)
         before = self._transaction_snapshot(doc)
+        before["identity"] = self._transaction_identity(doc)
         logger.info(
             "Transaction name=%s stage=snapshot_before complete features=%s bodies=%s",
             name, before["feature_count"], before["solid_body_count"])
@@ -542,6 +613,7 @@ class TransactionOperations:
                     recoverable=False, details=checkpoint_result)
             steps = []
             result = None
+            after = None
             journal_state = "recovery_required"
             started = time.monotonic()
             failure = None
@@ -582,31 +654,36 @@ class TransactionOperations:
                             "continue_on_failure", False):
                         failure = step
                         break
-                logger.info("Transaction id=%s name=%s stage=snapshot_after begin",
-                            tx_id, name)
-                after = self._transaction_snapshot(doc)
-                logger.info("Transaction id=%s name=%s stage=snapshot_after complete",
-                            tx_id, name)
-                invariant_failures = [] if failure else self._validate_invariants(
-                    invariants, before, after, steps)
+                invariant_failures = []
+                if failure is None:
+                    logger.info("Transaction id=%s name=%s stage=snapshot_after begin",
+                                tx_id, name)
+                    after = self._transaction_snapshot(doc)
+                    logger.info("Transaction id=%s name=%s stage=snapshot_after complete",
+                                tx_id, name)
+                    invariant_failures = self._validate_invariants(invariants, before, after, steps)
                 if invariant_failures:
                     failure = self._error(
                         "INVARIANT_FAILED", "Transaction invariant failed",
                         details={"failures": invariant_failures})
                 if failure:
-                    rollback = ({"rolled_back": False, "document_restored": False}
+                    rollback = (self._leave_partial_recovery()
                                 if on_failure != "rollback" else
-                                self._rollback_transaction(
-                                    doc, before, checkpoint_result.get("path")))
+                                self._rollback_transaction(doc, before, checkpoint_result, after))
                     code = ((failure.get("data") or {}).get("error") or {}).get(
                         "code", "INVARIANT_FAILED")
                     result = self._error(
                         code, f"Transaction '{name}' failed",
+                        recoverable=False,
                         document_restored=rollback.get("document_restored"),
+                        recommended_actions=["Inspect the original document and preserved checkpoint "
+                                             "before recovery; do not retry automatically."],
                         details={"transaction_id": tx_id, "committed": False,
                                  "rolled_back": rollback.get("rolled_back"),
                                  "checkpoint": checkpoint_result,
-                                 "changed_objects": self._diff_snapshots(before, after),
+                                 "changed_objects": (self._diff_snapshots(before, after)
+                                                     if after is not None else None),
+                                 "recovery_required": True,
                                  "steps": steps, "cause": failure,
                                  "rollback": rollback})
                     return result
@@ -618,10 +695,12 @@ class TransactionOperations:
                         if after["solid_body_count"]:
                             self._runtime.last_saved_body_at = time.time()
                 if save_result is not None and not save_result.get("success"):
-                    return self._error("TRANSACTION_SAVE_FAILED", "Model changed but final save failed",
+                    result = self._error("TRANSACTION_SAVE_FAILED", "Model changed but final save failed",
                         details={"transaction_id": tx_id, "committed": False, "model_changed": True,
                                  "rolled_back": False, "checkpoint": checkpoint_result, "steps": steps,
-                                 "save_result": save_result})
+                                 "recovery_required": True, "save_result": save_result},
+                        recoverable=False)
+                    return result
                 result = self._result(
                     True, f"Transaction '{name}' committed", SwErrors.swSuccess,
                     {"transaction_id": tx_id, "committed": True,
@@ -639,25 +718,29 @@ class TransactionOperations:
                 logger.info("Transaction id=%s name=%s stage=committed", tx_id, name)
                 return result
             except Exception as exc:
-                after = self._transaction_snapshot(doc)
-                rollback = (self._rollback_transaction(doc, before, checkpoint_result.get("path"))
-                            if on_failure == "rollback" else {"rolled_back": False, "document_restored": False})
-                return self._error(
+                rollback = (self._rollback_transaction(doc, before, checkpoint_result, after)
+                            if on_failure == "rollback" else self._leave_partial_recovery())
+                result = self._error(
                     "COM_MEMBER_MISMATCH", f"Transaction '{name}' crashed: {exc}",
-                    com_hresult=getattr(exc, "hresult", None),
+                    com_hresult=getattr(exc, "hresult", None), recoverable=False,
                     document_restored=rollback.get("document_restored"),
+                    recommended_actions=["Inspect the original document and preserved checkpoint "
+                                         "before recovery; do not retry automatically."],
                     details={"transaction_id": tx_id, "committed": False,
                              "rolled_back": rollback.get("rolled_back"),
+                             "recovery_required": True,
                              "checkpoint": checkpoint_result, "steps": steps,
                              "rollback": rollback})
+                return result
             finally:
                 self._record_checkpoint_outcome(checkpoint_result, journal_state)
-                if result is not None and result.get("success"):
-                    if checkpoint_result.get("journal_error"):
+                if result is not None:
+                    if result.get("success") and checkpoint_result.get("journal_error"):
                         # CAD may already have saved successfully. Preserve that
                         # evidence, report the journal failure without rollback,
                         # and cache the error to avoid replaying the mutation.
                         details = result["data"]
+                        details["recovery_required"] = True
                         error = self._error(
                             "TRANSACTION_JOURNAL_FAILED",
                             "CAD operations reported completion but the checkpoint "
@@ -665,6 +748,8 @@ class TransactionOperations:
                             stage="journal", recoverable=False, details=details)
                         result.clear()
                         result.update(error)
+                    # Once execution reaches a reported outcome, do not
+                    # redispatch an unresolved mutation under the same key.
                     self._runtime.idempotent_put(idempotency_key, result)
         finally:
             self._runtime.active_transaction_id = parent_transaction_id

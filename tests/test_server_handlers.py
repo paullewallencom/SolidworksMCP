@@ -145,7 +145,7 @@ class ExtraDispatchTests(unittest.TestCase):
 
     def test_recovery(self):
         self.sw.PLAN_OPERATIONS={"list_bodies"}
-        self.sw.list_bodies.return_value=self.sw._error("FAILED","failed")
+        self.sw.list_bodies.return_value=self.sw._error("FAILED","failed", recoverable=True)
         self.sw.recover_environment.return_value={"data":{"retry":{"success":True,"message":"recovered"}}}
         header,data=self.invoke("list_bodies",{"recovery":{"auto_recover":True}})
         self.assertIn("[SUCCESS]",header)

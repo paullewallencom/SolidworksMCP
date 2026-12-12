@@ -41,7 +41,7 @@ class RemainingRoutes(unittest.TestCase):
 
     def test_recovery_without_retry_preserves_original_failure(self):
         self.sw.PLAN_OPERATIONS = {"list_bodies"}
-        self.sw.list_bodies.return_value = self.sw._error("FAILED", "Original failure")
+        self.sw.list_bodies.return_value = self.sw._error("FAILED", "Original failure", recoverable=True)
         self.sw.recover_environment.return_value = {"data": {"recovered": False}}
         header, data = self.invoke("list_bodies", {"recovery": {"auto_recover": True}})
         self.assertIn("Original failure", header)

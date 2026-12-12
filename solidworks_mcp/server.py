@@ -1024,11 +1024,19 @@ def _job_fence_failure(blockers):
              "Wait for the worker and watchdog to exit before retrying.")])
 
 
+def _requires_transaction_recovery(result):
+    """Recognize explicit unresolved transaction evidence, not a retry hint."""
+    error = (result.get("data") or {}).get("error") or {}
+    details = error.get("details")
+    return isinstance(details, dict) and details.get("recovery_required") is True
+
+
 @server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     """Handle MCP tool calls"""
     token = None
     dispatch_acquired = False
+    recovery_required = False
     try:
         logger.info(f"Tool: {name}, Args: {arguments}")
 
@@ -2045,9 +2053,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
         result = enrich_legacy_error(result)
         recovery_policy = (arguments or {}).get("recovery") or {}
+        error = (result.get("data") or {}).get("error") or {}
         if (name != "execute_python_async" and not result.get("success")
                 and recovery_policy.get("auto_recover")
-                and name in sw_automation.PLAN_OPERATIONS):
+                and name in sw_automation.PLAN_OPERATIONS
+                and error.get("recoverable") is True
+                and not _requires_transaction_recovery(result)):
             recovered = sw_automation.recover_environment(
                 {"op": name, "args": arguments}, max_retries=1)
             retry = (recovered.get("data") or {}).get("retry")
@@ -2067,9 +2078,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if snap.get("solid_body_count", 0) > 0:
                 import time as _time
                 sw_automation._runtime.last_saved_body_at = _time.time()
-        if name == "execute_python_async":
-            # The worker owns COM from submission onward. This is submission
-            # telemetry only, not post-mutation state verification.
+        recovery_required = _requires_transaction_recovery(result)
+        if name == "execute_python_async" or recovery_required:
+            # A live worker or an unresolved transaction cannot safely be
+            # inspected through CAD postflight. Preserve the failure evidence.
             result.setdefault("data", {})["cad_postflight_deferred"] = True
             after_snapshot = before_snapshot
         else:
@@ -2089,7 +2101,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                          before_metrics["solver_time_sec"]),
             rollbacks=after_metrics["rollbacks"] - before_metrics["rollbacks"])
         if violation:
-            if violation.get("warn_only"):
+            if violation.get("warn_only") or recovery_required:
                 result.setdefault("data", {}).setdefault(
                     "warnings", []).append({"code": "BUDGET_EXCEEDED",
                                              **violation})
@@ -2114,6 +2126,16 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
     except Exception as e:
         logger.error(f"Tool error: {e}\n{traceback.format_exc()}")
+        if recovery_required:
+            # Even a telemetry failure must not obscure the original recovery
+            # obligation or trigger another COM read.
+            if token is not None:
+                try:
+                    sw_automation._runtime.finish_tool(token, False, before_snapshot)
+                except Exception:
+                    logger.exception("Could not finish deferred recovery telemetry")
+            result.setdefault("data", {})["server_postprocessing_error"] = str(e)
+            return [TextContent(type="text", text=format_result(result))]
         if token is not None:
             snapshot = (before_snapshot if name == "execute_python_async" else
                         sw_automation._document_snapshot())

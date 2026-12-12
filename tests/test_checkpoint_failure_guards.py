@@ -42,42 +42,51 @@ class CheckpointFailureGuards(unittest.TestCase):
             self.assertTrue(sidecar.exists())
             self.assertEqual(new.read_bytes(), b"new")
 
-    def test_rollback_rebuild_record_failure_does_not_skip_verification(self):
-        self.sw._transaction_snapshot = Mock(side_effect=[self.after,self.before])
-        self.sw.delete_feature = Mock(return_value={"success":True})
+    def test_rollback_never_attempts_rebuild_or_records_a_rebuild(self):
+        self.sw._transaction_snapshot = Mock()
+        self.sw.delete_feature = Mock()
         self.sw.record_rebuild = Mock(side_effect=RuntimeError("metrics unavailable"))
-        result = self.sw._rollback_transaction(self.doc,self.before,None)
-        self.assertTrue(result["document_restored"])
-        self.assertEqual(result["deleted_features"], ["New"])
-        self.assertEqual(self.sw._transaction_snapshot.call_count,2)
+        self.doc.EditRebuild3 = Mock()
+        result = self.sw._rollback_transaction(self.doc, self.before, {}, self.after)
+        self.assertFalse(result["document_restored"])
+        self.assertTrue(result["automatic_rollback_deferred"])
+        self.assertEqual(result["deleted_features"], [])
+        self.sw.record_rebuild.assert_not_called()
+        self.doc.EditRebuild3.assert_not_called()
+        self.sw._transaction_snapshot.assert_not_called()
 
     def test_failed_checkpoint_open_never_reports_restored(self):
-        self._failed_reopen(False)
+        self._assert_no_reopen(False)
 
-    def test_failed_active_document_lookup_never_reports_restored(self):
-        self._failed_reopen(True)
+    def test_successful_checkpoint_open_would_not_prove_original_restored(self):
+        self._assert_no_reopen(True)
 
-    def _failed_reopen(self, opened):
+    def _assert_no_reopen(self, opened):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/"copy.SLDPRT"
             path.write_bytes(b"copy")
-            self.sw._transaction_snapshot = Mock(return_value=self.after)
-            self.sw.delete_feature = Mock(return_value={"success":False})
+            self.sw._transaction_snapshot = Mock()
+            self.sw.delete_feature = Mock()
             self.sw._sw_app = NS(CloseDoc=Mock())
-            self.sw._get_doc_title = lambda doc: "Part"
             self.sw.open_document = Mock(return_value={"success":opened})
             self.sw.get_active_doc = Mock(return_value=(None,{"success":False}))
-            result = self.sw._rollback_transaction(self.doc,self.before,str(path))
+            result = self.sw._rollback_transaction(
+                self.doc, self.before, {"path": str(path)}, self.after)
             self.assertFalse(result["rolled_back"])
             self.assertFalse(result["document_restored"])
-            self.assertEqual(result["delete_failures"], ["New"])
-            self.assertEqual(self.sw._transaction_snapshot.call_count,2)
+            self.assertFalse(result["checkpoint_reopened"])
             self.assertEqual(path.read_bytes(), b"copy")
-            self.assertEqual(self.sw.get_active_doc.call_count,int(opened))
+            self.sw._sw_app.CloseDoc.assert_not_called()
+            self.sw.open_document.assert_not_called()
+            self.sw.get_active_doc.assert_not_called()
+            self.sw.delete_feature.assert_not_called()
+            self.sw._transaction_snapshot.assert_not_called()
 
     def test_existing_persistent_reference_is_not_deleted(self):
-        before = {"features":[{"name":"Old","persistent_id":"stable"}]}
-        after = {"features":[{"name":"Renamed","persistent_id":"stable"}]}
+        before = dict(self.before, features=[{"name":"Old","persistent_id":"stable"}])
+        after = dict(self.after, features=[{"name":"Renamed","persistent_id":"stable"}])
         self.sw.delete_feature = Mock()
-        self.assertEqual(self.sw._delete_created_features(self.doc,before,after),([],[]))
+        result = self.sw._rollback_transaction(self.doc, before, {}, after)
+        self.assertFalse(result["document_restored"])
+        self.assertEqual(result["deleted_features"], [])
         self.sw.delete_feature.assert_not_called()

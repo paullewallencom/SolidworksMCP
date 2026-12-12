@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import Mock, patch, call
+from unittest.mock import Mock, patch
 
 from solidworks_mcp.automation import transactions as tx
 from test_v6 import FakeSolidAutomation, FakeSolidDoc
@@ -110,59 +110,68 @@ class TransactionRecoveryTests(unittest.TestCase):
         self.assertFalse(result["success"])
         write.assert_not_called()
 
-    def test_delete_created_features_reverse_order(self):
+    def test_rollback_never_deletes_features_based_on_names_or_ids(self):
         after = copy.deepcopy(self.after)
-        after["features"].append({"name":"Later","persistent_id":"new-id"})
-        self.sw.delete_feature = Mock(side_effect=[{"success":False},{"success":True}])
-        deleted, failed = self.sw._delete_created_features(self.doc, self.before, after)
-        self.assertEqual(deleted, ["New"])
-        self.assertEqual(failed, ["Later"])
-        self.assertEqual(self.sw.delete_feature.call_args_list,
-                         [call("Later", delete_absorbed=True), call("New", delete_absorbed=True)])
+        after["features"].append({"name": "Later", "persistent_id": "new-id"})
+        self.sw.delete_feature = Mock()
+        result = self.sw._rollback_transaction(self.doc, self.before, {}, after)
+        self.assertFalse(result["rolled_back"])
+        self.assertTrue(result["recovery_required"])
+        self.assertEqual(result["deleted_features"], [])
+        self.sw.delete_feature.assert_not_called()
 
-    def test_rollback_verified_without_reopening(self):
-        self.sw._transaction_snapshot = Mock(side_effect=[self.after, self.before])
-        self.sw.delete_feature = Mock(return_value={"success":True})
+    def test_matching_snapshots_do_not_prove_restoration(self):
+        self.sw._transaction_snapshot = Mock()
+        self.sw.delete_feature = Mock()
         self.sw.record_rebuild = Mock()
-        result = self.sw._rollback_transaction(self.doc, self.before, None)
-        self.assertTrue(result["rolled_back"])
+        result = self.sw._rollback_transaction(self.doc, self.before, {}, self.before)
+        self.assertTrue(result["snapshot_matches"])
+        self.assertFalse(result["rolled_back"])
+        self.assertFalse(result["document_restored"])
         self.assertFalse(result["checkpoint_reopened"])
-        self.assertEqual(result["deleted_features"], ["New"])
+        self.sw.delete_feature.assert_not_called()
+        self.sw.record_rebuild.assert_not_called()
+        self.sw._transaction_snapshot.assert_not_called()
 
     def test_rollback_unrestored_without_checkpoint(self):
-        self.sw._transaction_snapshot = Mock(return_value=self.after)
-        self.sw.delete_feature = Mock(return_value={"success":False})
-        result = self.sw._rollback_transaction(self.doc, self.before, None)
+        self.sw._transaction_snapshot = Mock()
+        self.sw.delete_feature = Mock()
+        result = self.sw._rollback_transaction(self.doc, self.before, {}, self.after)
         self.assertFalse(result["document_restored"])
-        self.assertEqual(result["delete_failures"], ["New"])
+        self.assertFalse(result["snapshot_matches"])
+        self.assertEqual(result["checkpoint_evidence"]["status"], "not_available")
+        self.sw.delete_feature.assert_not_called()
+        self.sw._transaction_snapshot.assert_not_called()
 
-    def test_rollback_reopens_checkpoint(self):
+    def test_rollback_preserves_original_and_unverified_checkpoint(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/"copy.SLDPRT"
-            path.touch()
-            self.sw._transaction_snapshot = Mock(side_effect=[self.after,self.after,self.before])
-            self.sw.delete_feature = Mock(return_value={"success":False})
+            path.write_bytes(b"copy")
+            self.sw._transaction_snapshot = Mock()
+            self.sw.delete_feature = Mock()
             self.sw._sw_app = NS(CloseDoc=Mock())
-            self.sw._get_doc_title = lambda d: "Part"
-            self.sw.open_document = Mock(return_value={"success":True})
-            self.sw.get_active_doc = Mock(return_value=(self.doc,None))
-            result = self.sw._rollback_transaction(self.doc,self.before,str(path))
-            self.assertTrue(result["document_restored"])
-            self.assertTrue(result["checkpoint_reopened"])
-            self.sw._sw_app.CloseDoc.assert_called_once_with("Part")
-            self.sw.open_document.assert_called_once_with(str(path))
+            self.sw.open_document = Mock(return_value={"success": True})
+            result = self.sw._rollback_transaction(
+                self.doc, self.before, {"path": str(path)}, self.after)
+            self.assertFalse(result["document_restored"])
+            self.assertFalse(result["checkpoint_reopened"])
+            self.assertEqual(result["checkpoint_evidence"]["status"], "unverified")
+            self.sw._sw_app.CloseDoc.assert_not_called()
+            self.sw.open_document.assert_not_called()
+            self.sw.delete_feature.assert_not_called()
+            self.sw._transaction_snapshot.assert_not_called()
+            self.assertEqual(path.read_bytes(), b"copy")
 
-    def test_rollback_reopen_exception(self):
+    def test_rollback_does_not_attempt_close_even_if_close_would_fail(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/"copy.SLDPRT"
             path.touch()
-            self.sw._transaction_snapshot = Mock(return_value=self.after)
-            self.sw.delete_feature = Mock(return_value={"success":False})
             self.sw._sw_app = NS(CloseDoc=Mock(side_effect=RuntimeError("close failed")))
-            self.sw._get_doc_title = lambda d: "Part"
-            result = self.sw._rollback_transaction(self.doc,self.before,str(path))
+            result = self.sw._rollback_transaction(
+                self.doc, self.before, {"path": str(path)}, self.after)
             self.assertFalse(result["document_restored"])
-            self.assertEqual(result["fallback_error"], "close failed")
+            self.assertIn("deferred", result["fallback_error"])
+            self.sw._sw_app.CloseDoc.assert_not_called()
 
     def test_dispatch_visibility(self):
         self.sw.set_body_visibility = Mock(return_value={"success":True})
