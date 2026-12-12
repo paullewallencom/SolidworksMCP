@@ -1,7 +1,9 @@
 """Regression coverage for safe connection and base UI boundaries."""
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from solidworks_mcp.automation.base import SolidWorksAutomation
 from solidworks_mcp.constants import SwErrors
@@ -253,3 +255,158 @@ class BaseAutomationSafetyTests(unittest.TestCase):
         with patch(MODULE + ".resolve_solidworks_constant", return_value=3):
             self.sw.restore_session_preferences()
         self.assertIn("swInputDimValOnCreate", self.sw._runtime.session_preferences)
+
+    def test_units_property_returns_configured_converter(self):
+        self.assertIs(self.sw.units, self.sw._units)
+
+    def test_document_snapshot_handles_active_doc_property_failure(self):
+        class UnavailableApp:
+            @property
+            def ActiveDoc(self):
+                raise RuntimeError("COM disconnected")
+
+        self.sw._sw_app = UnavailableApp()
+        self.assertEqual(self.sw._document_snapshot(),
+                         {"document": None, "feature_count": 0,
+                          "solid_body_count": 0})
+
+    def test_document_snapshot_handles_invalid_count_and_missing_sketch_manager(self):
+        doc = NS(GetTitle=lambda: "Part1", GetPathName=lambda: "",
+                 GetFeatureCount=lambda: "invalid",
+                 GetBodies2=lambda *args: None)
+        snapshot = self.sw._document_snapshot(doc)
+        self.assertEqual(snapshot["document"], "Part1")
+        self.assertEqual(snapshot["feature_count"], 0)
+        self.assertEqual(snapshot["solid_body_count"], 0)
+        self.assertIsNone(snapshot["active_sketch"])
+
+    def test_ui_postflight_invalid_scan_fails_closed(self):
+        result = {"success": True, "data": {"feature": "Boss"}}
+        with patch(MODULE + ".detect_modal_dialog", return_value=None):
+            error = self.sw.ui_postflight("extrude", result, mutating=True)
+        self.assert_code(error, "UI_STATE_UNKNOWN")
+        self.assertEqual(error["data"]["error"]["details"]["partial_result"], result)
+
+    def test_ui_postflight_modal_includes_existing_screenshot(self):
+        result = {"success": True}
+        with TemporaryDirectory() as directory:
+            def capture(path, **kwargs):
+                Path(path).write_bytes(b"mock screenshot")
+                return {"success": True}
+
+            self.sw.take_screenshot = Mock(side_effect=capture)
+            with patch(MODULE + ".detect_modal_dialog", return_value={
+                    "state": "UI_BLOCKED_KNOWN_DIALOG", "modal": True}), patch(
+                    "solidworks_mcp.automation.runtime.default_state_dir",
+                    return_value=Path(directory)):
+                error = self.sw.ui_postflight("extrude", result, mutating=True)
+            self.assert_code(error, "MODAL_DIALOG_BLOCKING")
+            payload = error["data"]["error"]
+            self.assertEqual(len(payload["debug_artifacts"]), 1)
+            screenshot = Path(payload["debug_artifacts"][0])
+            self.assertEqual(screenshot.parent, Path(directory))
+            self.assertTrue(screenshot.is_file())
+            self.sw.take_screenshot.assert_called_once_with(
+                str(screenshot), full_window=True, compress=True)
+            self.assertEqual(payload["details"]["partial_result"], result)
+            self.assertEqual(self.sw._runtime.metrics["verification_artifacts"], 1)
+
+    def test_ui_postflight_modal_does_not_report_nonexistent_screenshot(self):
+        self.sw.take_screenshot = Mock(return_value={"success": True})
+        with TemporaryDirectory() as directory, patch(
+                MODULE + ".detect_modal_dialog", return_value={
+                    "state": "UI_BLOCKED_KNOWN_DIALOG", "modal": True}), patch(
+                "solidworks_mcp.automation.runtime.default_state_dir",
+                return_value=Path(directory)):
+            error = self.sw.ui_postflight("extrude", {"success": True}, mutating=True)
+        self.assert_code(error, "MODAL_DIALOG_BLOCKING")
+        self.assertEqual(error["data"]["error"]["debug_artifacts"], [])
+        self.assertEqual(self.sw._runtime.metrics["verification_artifacts"], 0)
+
+    def test_rebuild_without_timing_only_increments_rebuild_count(self):
+        self.sw.record_rebuild(0.25)
+        self.sw.record_rebuild()
+        self.assertEqual(self.sw._runtime.metrics["rebuilds"], 2)
+        self.assertEqual(self.sw._runtime.metrics["solver_time_sec"], 0.25)
+
+    def test_com_blank_revision_is_not_valid_connection(self):
+        for revision in (None, "", "   "):
+            with self.subTest(revision=revision):
+                invalid = NS(RevisionNumber=revision)
+                with patch(MODULE + ".pythoncom.CoInitialize"), patch(
+                        MODULE + ".win32com.client.GetObject", return_value=invalid), patch(
+                        MODULE + ".win32com.client.Dispatch", return_value=invalid), patch(
+                        MODULE + ".win32com.client.dynamic.Dispatch", return_value=invalid), patch(
+                        MODULE + ".win32com.client.GetActiveObject", return_value=invalid):
+                    self.assertFalse(self.sw._try_connect_com())
+                self.assertIsNone(self.sw.app)
+                self.assertFalse(self.sw._connected)
+
+    def test_launch_timeout_uses_cached_path_and_bounds_retry_sleep(self):
+        self.sw._sw_exe_path = "C:/SOLIDWORKS.exe"
+        self.sw._config.startup_timeout = 1
+        self.sw._config.connection_retry_interval = 0.75
+        self.sw._try_connect_com = Mock(return_value=False)
+        with patch(MODULE + ".find_solidworks") as finder, patch(
+                MODULE + ".os.path.exists", return_value=True), patch(
+                MODULE + ".os.startfile", create=True) as launch, patch(
+                MODULE + ".time.monotonic", side_effect=[0, 0, 0.75, 1]), patch(
+                MODULE + ".time.sleep") as sleep:
+            result = self.sw.connect()
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error_code"], SwErrors.swConnectionError)
+        self.assertIn("Timeout after 1s", result["message"])
+        self.assertEqual(self.sw._try_connect_com.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(0.75), call(0.25)])
+        launch.assert_called_once_with("C:/SOLIDWORKS.exe")
+        finder.assert_not_called()
+        self.assertIsNone(self.sw.app)
+        self.assertFalse(self.sw._connected)
+
+    def test_plane_resolution_falls_back_when_tree_unavailable(self):
+        doc = NS(FeatureManager=NS(GetFeatures=Mock(
+            side_effect=RuntimeError("COM"))))
+        from solidworks_mcp.constants import SwPlanes
+        for plane in ("front", "top", "right"):
+            with self.subTest(plane=plane):
+                self.assertEqual(self.sw.resolve_plane_name(doc, plane),
+                                 SwPlanes.get(plane))
+        self.assertIsNone(self.sw.resolve_plane_name(doc, "missing custom plane"))
+
+    def test_get_active_doc_returns_document_after_auto_connect(self):
+        def connect():
+            self.attach()
+            return self.sw._result(True, "connected")
+
+        self.sw.connect = Mock(side_effect=connect)
+        document, error = self.sw.get_active_doc()
+        self.assertIs(document, self.app.ActiveDoc)
+        self.assertIsNone(error)
+        self.sw.connect.assert_called_once_with()
+
+    def test_freeze_bar_reports_preference_write_failure(self):
+        edit = Mock(return_value=True)
+        doc = NS(FeatureManager=NS(EditFreeze=edit))
+        self.sw._sw_app = NS(SetUserPreferenceToggle=Mock(
+            side_effect=RuntimeError("access denied")))
+        result = self.sw.ensure_features_not_frozen(doc)
+        self.assertEqual(result, {"option_disabled": False,
+                                  "bar_moved_to_top": True})
+        edit.assert_called_once()
+
+    def test_freeze_bar_handles_missing_active_document(self):
+        setter = Mock(return_value=True)
+        self.sw._sw_app = NS(SetUserPreferenceToggle=setter, ActiveDoc=None)
+        result = self.sw.ensure_features_not_frozen()
+        self.assertEqual(result, {"option_disabled": True,
+                                  "bar_moved_to_top": False})
+        setter.assert_called_once()
+
+    def test_freeze_bar_reports_edit_exception(self):
+        edit = Mock(side_effect=RuntimeError("COM"))
+        self.sw._sw_app = NS(SetUserPreferenceToggle=lambda *args: True,
+                             ActiveDoc=NS(FeatureManager=NS(EditFreeze=edit)))
+        result = self.sw.ensure_features_not_frozen()
+        self.assertEqual(result, {"option_disabled": True,
+                                  "bar_moved_to_top": False})
+        edit.assert_called_once()
