@@ -97,3 +97,16 @@ class VectorizationOptimizerGuards(unittest.TestCase):
         self.assertEqual(controls[0],[1,0])
         self.assertEqual(controls[-1],[0,1])
         self.assertEqual(len(knots),len(controls)+4)
+
+    def test_empty_external_topology(self):
+        with self.assertRaisesRegex(ValueError,"No external contour"):
+            self.sw._extract_topology(np.zeros((20,20),dtype=np.uint8),{"mode":"largest_external_only"},1.)
+
+    def test_hybrid_arc_selection(self):
+        import math
+        arc={"center":[0,0],"start":[1,0],"end":[0,1],"direction":1,
+             "max_error":.01,"mean_error":.005,"monotonic":1.,"sweep":math.pi/2}
+        with patch.object(self.sw,"_resample_closed",return_value=self.points),patch.object(self.sw,"_curvature_corners",return_value=[0,2]),patch.object(self.sw,"_circle_fit",return_value=arc),patch.object(self.sw,"_line_fit",return_value=None):
+            entities,error=self.sw._fit_loop_hybrid_primitives(self.points,.1,["arc"],10)
+        self.assertEqual([e["type"] for e in entities],["arc","arc"])
+        self.assertEqual(error,.01)
