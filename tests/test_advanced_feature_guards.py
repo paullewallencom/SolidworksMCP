@@ -388,3 +388,85 @@ class ScopedCutRecoveryTests(unittest.TestCase):
         self.after = [self.readonly_body()]
         result = self.assert_restore_failure("rename_did_not_stick_after_feature_collision_resolution")
         self.assertEqual(result["data"]["scope_feature_rename_rollback_failures"][0]["reason"],"rename_did_not_stick")
+
+
+class RemainingAdvancedGuardTests(unittest.TestCase):
+    setUp = AdvancedFeatureGuardTests.setUp
+    def test_two_direction_blind(self):
+        result=self.sw.advanced_extrude(depth=10,depth2=5,draft_angle2_deg=3,unit="mm")
+        self.assertTrue(result["success"],result)
+        args=self.fm.FeatureExtrusion3.call_args.args
+        self.assertFalse(args[0])
+        self.assertEqual(args[3:5],(af.END_CONDITION_MAP["blind"],)*2)
+        self.assertAlmostEqual(args[6],.005)
+        self.assertTrue(args[8])
+
+    def test_profile_selection_error(self):
+        error={"success":False,"message":"profile missing"}
+        self.sw._prepare_profile_selection.return_value=(None,error)
+        self.assertIs(self.sw.advanced_extrude(),error)
+        self.fm.FeatureExtrusion3.assert_not_called()
+
+    def test_both_reference_selections_succeed(self):
+        ray={"origin":[0,0,0],"direction":[0,0,1]}
+        with patch.object(self.sw,"_select_ray_reference",return_value=None) as select:
+            result=self.sw.advanced_extrude(end_condition="up_to_surface",start_condition="surface",ref_face_ray=ray,start_face_ray=ray)
+        self.assertTrue(result["success"],result)
+        self.assertEqual(select.call_count,2)
+
+    def test_scope_selection_error(self):
+        error={"success":False,"message":"scope missing"}
+        with patch.object(self.sw,"_select_scope_bodies",return_value=error):
+            self.assertIs(self.sw.advanced_cut(scope_bodies=["Rail"]),error)
+        self.fm.FeatureCut4.assert_not_called()
+
+    def test_dynamic_manager_fallback(self):
+        self.sw.doc.FeatureManager=self.fm
+        with patch.object(af,"typed",return_value=None):
+            result=self.sw.advanced_extrude()
+        self.assertTrue(result["success"],result)
+        self.assertFalse(result["data"]["typed_feature_manager"])
+
+    def test_live_feature_without_bbox(self):
+        self.feat.GetFaces=[NS(GetBox=None)]
+        result=self.sw.advanced_extrude()
+        self.assertTrue(result["success"],result)
+        self.assertIsNone(result["data"]["feature_bbox"])
+
+
+class RemainingManagementGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.sw=FakeSolidAutomation()
+
+    def test_missing_profile(self):
+        self.sw.last_sketch=None
+        self.sw._get_sketch_info=lambda d:[]
+        doc=NS(SketchManager=NS(ActiveSketch=None),ClearSelection2=Mock())
+        name,error=self.sw._prepare_profile_selection(doc,None)
+        self.assertIsNone(name)
+        self.assertFalse(error["success"])
+        self.assertIn("No sketch found",error["message"])
+
+    def test_last_profile_selected(self):
+        doc=NS(SketchManager=NS(ActiveSketch=None),ClearSelection2=Mock())
+        with patch.object(af,"select_by_id2",return_value=True):
+            self.assertEqual(self.sw._prepare_profile_selection(doc,None),("Sketch1",None))
+
+    def test_absorbed_missing_and_unselectable(self):
+        orphan=NS(Name="Sketch",Select2=lambda *a:False)
+        missing=NS(Name="Missing",GetNextSubFeature=lambda:orphan)
+        unnamed=NS(Name="",GetNextSubFeature=lambda:missing)
+        feat=NS(GetFirstSubFeature=lambda:unnamed)
+        self.sw._select_feature=Mock(return_value=True)
+        self.sw._find_feature=lambda d,n:orphan if n=="Sketch" else None
+        delete=Mock(return_value=True)
+        doc=NS(Extension=NS(DeleteSelection2=delete),ClearSelection2=Mock())
+        self.assertTrue(af.AdvancedFeatureOperations._delete_feature_object(self.sw,doc,feat,"A",True))
+        delete.assert_called_once_with(2)
+
+    def test_flag_candidates_unique_order(self):
+        params=dict(end_condition="offset_from_surface",start_condition="offset",direction_flip=True,offset_reverse=False,flip_start_offset=True)
+        combos=self.sw._flag_candidates(params)
+        self.assertEqual(len(combos),8)
+        self.assertEqual(len(set(combos)),8)
+        self.assertEqual(combos[0],(True,False,True))
