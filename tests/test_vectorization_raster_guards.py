@@ -4,9 +4,16 @@ import numpy as np
 from solidworks_mcp.automation.vectorization import ImageSketchOperations
 
 
+from solidworks_mcp.automation.parametric import ParametricSketchOperations
+
+
+class VectorizationHarness(ImageSketchOperations, ParametricSketchOperations):
+    pass
+
+
 class VectorizationRasterGuards(unittest.TestCase):
     def setUp(self):
-        self.sw = ImageSketchOperations()
+        self.sw = VectorizationHarness()
         self.a = {"id":"a","type":"line","start":[1,1],"end":[5,1]}
         self.b = {"id":"b","type":"line","start":[5,1],"end":[5,5]}
 
