@@ -275,3 +275,45 @@ class ClaudePermissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mod._result_text(None), "")
         self.assertEqual(mod._summarize("", True), "done")
         self.assertEqual(mod._summarize("", False), "failed")
+
+    async def test_stop_without_client(self):
+        await self.agent.stop()
+        self.assertTrue(self.agent._cancelled)
+        self.assertIsNone(self.agent._client)
+
+    async def test_current_options_callback_allows_read(self):
+        settings = NS(model="test", system_prompt_extra="", cli_path="")
+        options = self.agent._options(settings, NS(level="low"))
+        result = await options.can_use_tool(mod.TOOL_PREFIX + "list_features", {}, self.context)
+        self.assertIsInstance(result, mod.PermissionResultAllow)
+
+    async def test_cancelled_permission_wait(self):
+        self.agent._events = asyncio.Queue()
+        task = asyncio.create_task(self.agent._can_use_tool(self.name, {}, self.context))
+        await self.agent._events.get()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertFalse(self.agent.gate.pending)
+
+    def test_unrecognized_stream_events(self):
+        for event in [{}, {"type": "content_block_delta", "delta": {"type": "unknown"}}]:
+            self.assertEqual(self.agent._translate(mod.StreamEvent(uuid="u", session_id="s", event=event)), [])
+
+    def test_failed_result_reports_error(self):
+        events = self.agent._translate(mod.ResultMessage(
+            subtype="error", duration_ms=1, duration_api_ms=1, is_error=True,
+            num_turns=1, session_id="s", result="failure"))
+        self.assertTrue(self.agent._turn_failed)
+        self.assertEqual(events[-2], {"type": "error", "message": "failure"})
+
+    def test_non_tool_blocks_are_ignored(self):
+        import claude_agent_sdk as sdk
+        self.assertEqual(self.agent._translate(sdk.AssistantMessage(
+            content=[sdk.TextBlock(text="hello")], model="test", session_id="s")), [])
+        self.assertEqual(self.agent._translate(sdk.UserMessage(
+            content=[sdk.TextBlock(text="hello")])), [])
+        self.assertEqual(self.agent._translate(object()), [])
+
+    def test_system_message_is_ignored(self):
+        self.assertEqual(self.agent._translate(mod.SystemMessage(subtype="init", data={})), [])
