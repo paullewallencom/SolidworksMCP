@@ -224,10 +224,10 @@ class HighLevelOperations:
                     (compact[-1], [compact[-2][0] - compact[-1][0],
                                    compact[-2][1] - compact[-1][1]])):
                 length = math.hypot(*vector)
-                if length > 1e-12:
-                    key = tuple(round(value / tolerance) for value in point)
-                    endpoint_vectors.setdefault(key, []).append(
-                        [vector[0] / length, vector[1] / length])
+                # Compaction guarantees consecutive points are > 1e-10 apart.
+                key = tuple(round(value / tolerance) for value in point)
+                endpoint_vectors.setdefault(key, []).append(
+                    [vector[0] / length, vector[1] / length])
         if not linework:
             return {"pass": False, "reason": "unsampled_path"}
         logger.info(
