@@ -63,3 +63,7 @@ Windows ran 3,117 tests with one failure: the permission denial response lost it
 ## Batch 63 (pending Windows verification)
 
 Batch 62.1 verified 3,117 tests, 96.77% combined coverage. Added session generation guards, abandoned turn-start cleanup and startup queue cleanup. Retired callbacks already awaiting approval and asynchronous disconnect completion require further audit. Live SDK validation remains open.
+
+## Batch 64 (pending Windows verification)
+
+Batch 63 verified 3,122 tests and 96.79% coverage. Permission callbacks now recheck session generation after suspension and avoid retiring approvals in a newer generation. Added seven lifecycle regressions. Asynchronous disconnect completion, duplicate approval IDs within a generation and live CAD recovery remain open.

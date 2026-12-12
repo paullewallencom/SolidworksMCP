@@ -301,9 +301,10 @@ class ClaudeCodeAgent:
         turn cannot proceed past the tool until the user decides, which is
         the entire point.
         """
+        generation = self._generation
         name = base_tool_name(tool_name)
         call_id = getattr(context, "tool_use_id", None) or name
-        if self._cancelled:
+        if self._cancelled or generation != self._generation:
             return PermissionResultDeny(message="Turn cancelled before dispatch.")
         self._tool_names[call_id] = name
         needs = requires_approval(name, tool_input) and not self._auto_approve
@@ -315,21 +316,21 @@ class ClaudeCodeAgent:
                                  "needs_approval": needs})
             if pending is not None:
                 approved = await self.gate.wait(pending)
-                if not approved or self._cancelled:
+                if not approved or self._cancelled or generation != self._generation:
                     await self._publish({"type": "tool_denied", "id": call_id,
                                          "name": name})
                     return PermissionResultDeny(message=("Tool not approved or turn cancelled. Do not run it again. "
                                                          "Ask what the user would like to do instead."))
                 await self._publish({"type": "tool_approved", "id": call_id})
-            if self._cancelled:
+            if self._cancelled or generation != self._generation:
                 return PermissionResultDeny(message="Turn cancelled before dispatch.")
             await self._publish({"type": "tool_running", "id": call_id,
                                  "name": name})
-            if self._cancelled:
+            if self._cancelled or generation != self._generation:
                 return PermissionResultDeny(message="Turn cancelled before dispatch.")
             return PermissionResultAllow()
         finally:
-            if pending is not None:
+            if pending is not None and generation == self._generation:
                 self.gate.resolve(call_id, False)
                 if not pending.future.cancelled():
                     await self.gate.wait(pending)

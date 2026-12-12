@@ -126,3 +126,63 @@ class ClaudePermissionTests(unittest.IsolatedAsyncioTestCase):
             await self.agent._read(client, "inspect")
             translate.assert_not_called()
         self.assertIsNone(await self.agent._events.get())
+
+    async def test_retired_callback_cannot_dispatch_after_approval(self):
+        async def publish(event):
+            if event["type"] == "tool_call":
+                self.agent.gate.resolve("call", True)
+            elif event["type"] == "tool_approved":
+                self.agent.reset()
+                self.agent._cancelled = False
+        self.agent._publish = publish
+        result = await self.agent._can_use_tool(self.name, {}, self.context)
+        self.assertIsInstance(result, mod.PermissionResultDeny)
+
+    async def test_disconnect_failure_is_logged(self):
+        client = NS(disconnect=AsyncMock(side_effect=RuntimeError("closed")))
+        with self.assertLogs(mod.logger, level="DEBUG"):
+            await self.agent._close(client)
+        client.disconnect.assert_awaited_once()
+
+    async def test_interrupt_failure_is_logged(self):
+        client = NS(interrupt=AsyncMock(side_effect=RuntimeError("closed")))
+        with self.assertLogs(mod.logger, level="DEBUG"):
+            await self.agent._interrupt(client)
+        client.interrupt.assert_awaited_once()
+
+    async def test_stop_detaches_client(self):
+        client = NS(disconnect=AsyncMock())
+        self.agent._client = client
+        await self.agent.stop()
+        self.assertIsNone(self.agent._client)
+        self.assertTrue(self.agent._cancelled)
+        client.disconnect.assert_awaited_once()
+
+    async def test_connection_reuse(self):
+        settings = NS(model="test", system_prompt_extra="", cli_path="")
+        decision = NS(level="low")
+        client = NS(connect=AsyncMock())
+        self.agent._client = client
+        self.agent._options_key = self.agent._options_signature(settings, decision)
+        self.assertIs(await self.agent._ensure_client(settings, decision), client)
+        client.connect.assert_not_awaited()
+
+    async def test_cancel_during_connection(self):
+        async def connect():
+            self.agent.cancel()
+        client = NS(connect=AsyncMock(side_effect=connect), disconnect=AsyncMock())
+        settings = NS(model="test", system_prompt_extra="", cli_path="")
+        with patch.object(mod, "ClaudeSDKClient", return_value=client):
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                await self.agent._ensure_client(settings, NS(level="low"))
+        client.disconnect.assert_awaited_once()
+        self.assertIsNone(self.agent._client)
+
+    async def test_cancelled_startup_clears_queue(self):
+        self.agent._settings = lambda: NS(auto_approve=False, effort="auto")
+        self.agent._ensure_client = AsyncMock(side_effect=asyncio.CancelledError())
+        with self.assertRaises(asyncio.CancelledError):
+            async for _ in self.agent.run_turn("inspect"):
+                pass
+        self.assertIsNone(self.agent._events)
+        self.assertFalse(self.agent.busy)
