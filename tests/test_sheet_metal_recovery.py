@@ -188,3 +188,51 @@ class SheetMetalRecoveryTests(unittest.TestCase):
         self.assertTrue(result["success"])
         self.assertIsNone(result["data"]["bodies"][0]["thickness"])
         self.assertFalse(result["data"]["flattened"])
+
+
+class SheetMetalCompletionTests(unittest.TestCase):
+    setUp=SheetMetalRecoveryTests.setUp
+
+    def test_require_sheet_metal_propagates_part_error(self):
+        error={"success":False,"message":"No active part"}
+        self.sw._require_part.return_value=(None,error)
+        self.assertEqual(sm.SheetMetalOperations._require_sheet_metal(self.sw),(None,error))
+
+    def test_edge_verification_failure_skips_dimension_mutation(self):
+        self.sw._selected_objects=Mock(return_value=[object()])
+        error={"success":False,"message":"Feature verification failed"}
+        self.sw._verify_and_finish.return_value=error
+        self.sw._set_flange_length=Mock()
+        self.assertIs(self.sw.create_edge_flange(["Edge"]),error)
+        self.sw._set_flange_length.assert_not_called()
+
+    def test_dimension_silent_rejection(self):
+        class UnchangedDimension:
+            @property
+            def SystemValue(self):
+                return .005
+            @SystemValue.setter
+            def SystemValue(self,value):
+                pass
+        self.doc.Parameter=lambda name:UnchangedDimension()
+        self.assertFalse(self.sw._set_flange_length(self.doc,"Flange",10,"mm"))
+
+    def test_dimension_readback_unavailable(self):
+        class UnreadableDimension:
+            @property
+            def SystemValue(self):
+                return None
+            @SystemValue.setter
+            def SystemValue(self,value):
+                pass
+        self.doc.Parameter=lambda name:UnreadableDimension()
+        self.assertFalse(self.sw._set_flange_length(self.doc,"Flange",10,"mm"))
+
+    def test_flat_pattern_without_measurable_extents(self):
+        self.sw._sheet_metal_features=Mock(return_value=[NS(Name="Sheet")])
+        self.sw._flat_pattern_feature=Mock(return_value=NS(Name="Flat",IsSuppressed=False))
+        self.sw._feature_bbox_m=Mock(return_value=None)
+        result=self.sw.get_sheet_metal_info("mm")
+        self.assertTrue(result["success"])
+        self.assertTrue(result["data"]["flattened"])
+        self.assertIsNone(result["data"]["flat_pattern_extents"])
