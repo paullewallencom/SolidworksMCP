@@ -134,3 +134,82 @@ class AgentCancellationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.agent._stream_event(NS(type="content_block_start",
             content_block=NS(type="text"))))
         self.assertIsNone(self.agent._stream_event(NS(type="other")))
+
+    async def test_reset_cancels_approved_operation(self):
+        generator = self.agent._run_tool(self.block, NS(auto_approve=False))
+        event, _ = await anext(generator)
+        self.assertTrue(event["needs_approval"])
+        self.agent.gate.resolve(self.block.id, True)
+        event, _ = await anext(generator)
+        self.assertEqual(event["type"], "tool_approved")
+        self.agent.reset()
+        event, result = await anext(generator)
+        self.assertTrue(result["is_error"])
+        self.assertEqual(event["type"], "tool_denied")
+        self.mcp.call_tool.assert_not_awaited()
+        await generator.aclose()
+
+    async def test_reset_at_effort_does_not_start_client(self):
+        self.mcp.connected = True
+        self.agent._settings = lambda: NS(resolve_api_key=lambda: "test", effort="auto")
+        from unittest.mock import Mock
+        factory = Mock()
+        self.agent._client_factory = factory
+        turn = self.agent.run_turn("test")
+        self.assertEqual((await anext(turn))["type"], "effort")
+        self.agent.reset()
+        self.assertEqual((await anext(turn))["type"], "cancelled")
+        with self.assertRaises(StopAsyncIteration):
+            await anext(turn)
+        factory.assert_not_called()
+        self.assertEqual(self.agent.messages, [])
+
+    async def test_turn_exception_releases_client(self):
+        self.mcp.connected = True
+        self.agent._settings = lambda: NS(resolve_api_key=lambda: "test", effort="auto")
+        client = NS(close=AsyncMock())
+        self.agent._client_factory = lambda key: client
+        async def broken(*args):
+            raise RuntimeError("stream failed")
+            yield
+        self.agent._loop = broken
+        with self.assertLogs("solidworks_mcp_app.agent", level="ERROR"):
+            events = [e async for e in self.agent.run_turn("test")]
+        self.assertIn("stream failed", events[-1]["message"])
+        self.assertTrue(self.agent._last_turn_failed)
+        self.assertFalse(self.agent.busy)
+        client.close.assert_awaited_once()
+
+    async def test_cancelled_turn_releases_client(self):
+        self.mcp.connected = True
+        self.agent._settings = lambda: NS(resolve_api_key=lambda: "test", effort="auto")
+        client = NS(close=AsyncMock())
+        self.agent._client_factory = lambda key: client
+        async def cancelled(*args):
+            raise asyncio.CancelledError()
+            yield
+        self.agent._loop = cancelled
+        with self.assertRaises(asyncio.CancelledError):
+            async for _ in self.agent.run_turn("test"):
+                pass
+        self.assertFalse(self.agent.busy)
+        client.close.assert_awaited_once()
+
+    async def test_cancel_before_first_round(self):
+        from solidworks_mcp_app.effort import resolve_effort
+        self.mcp.tools = []
+        self.agent.cancel()
+        settings = NS(max_tokens=4096, system_prompt_extra="")
+        decision = resolve_effort("read", "auto", 0, False)
+        events = [e async for e in self.agent._loop(None, settings, decision)]
+        self.assertEqual(events, [{"type": "cancelled"}])
+
+    def test_summary_falls_back_from_empty_message(self):
+        from solidworks_mcp_app.agent import _summarize
+        self.assertEqual(_summarize(ToolOutcome("read", True, text="actual",
+                         payload={"message": " "})), "actual")
+
+    def test_block_params_preserves_dict_and_ignores_unknown(self):
+        from solidworks_mcp_app.agent import _block_params
+        block = {"type": "text", "text": "hello"}
+        self.assertEqual(_block_params([block, object()]), [block])

@@ -119,9 +119,9 @@ class ChatAgent:
     # --- conversation ----------------------------------------------------
     def reset(self) -> None:
         """Start a new conversation, leaving the SOLIDWORKS session alone."""
+        self.cancel()
         self.messages = []
         self._last_turn_failed = False
-        self.gate.cancel_all(approved=False)
 
     def cancel(self) -> None:
         """
@@ -169,6 +169,9 @@ class ChatAgent:
                                       self._last_turn_failed)
             yield {"type": "effort", **decision.as_dict()}
 
+            if self._cancelled:
+                yield {"type": "cancelled"}
+                return
             self.messages.append({"role": "user", "content": prompt})
             client = self._client_factory(api_key)
 
@@ -201,6 +204,7 @@ class ChatAgent:
                       settings.system_prompt_extra
 
         tools = self._mcp.tools
+        transcript = self.messages
         turn_failed = False
 
         for round_index in range(MAX_TOOL_ROUNDS):
@@ -227,7 +231,7 @@ class ChatAgent:
                         yield piece
                 final = await stream.get_final_message()
 
-            self.messages.append({"role": "assistant",
+            transcript.append({"role": "assistant",
                                   "content": _block_params(final.content)})
             usage = getattr(final, "usage", None)
             yield {
@@ -252,7 +256,7 @@ class ChatAgent:
                         results.append(result)
                         if result.get("is_error"):
                             turn_failed = True
-            self.messages.append({"role": "user", "content": results})
+            transcript.append({"role": "user", "content": results})
             if self._cancelled:
                 self._last_turn_failed = turn_failed
                 yield {"type": "cancelled"}

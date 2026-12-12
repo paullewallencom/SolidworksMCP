@@ -304,3 +304,22 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.text, "actual result")
         self.assertTrue(outcome.ok)
         self.assertEqual(outcome.images, [])
+
+    async def test_start_cancellation_after_cleanup_returns(self):
+        entered = asyncio.Event()
+        async def initialize():
+            entered.set()
+            await asyncio.Event().wait()
+        self.session.initialize.side_effect = initialize
+        original = self.client._stop_worker
+        async def cleanup():
+            # Cleanup in a separate task has no inherited cancellation count.
+            await asyncio.create_task(original())
+        with patch.object(self.client, "_stop_worker", cleanup):
+            task = asyncio.create_task(self.client.start())
+            await entered.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertIsNone(self.client._worker)
+        self.assertFalse(self.client.connected)
