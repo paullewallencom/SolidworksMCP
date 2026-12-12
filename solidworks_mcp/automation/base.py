@@ -215,145 +215,119 @@ class SolidWorksAutomation:
             self._runtime.increment("solver_time_sec", float(elapsed_sec))
 
     def restore_session_preferences(self):
-        original = self._runtime.session_preferences.pop(
-            "swInputDimValOnCreate", None)
+        original = self._runtime.session_preferences.get(
+            "swInputDimValOnCreate")
         if original is None or self._sw_app is None:
             return
         try:
             enum_value = resolve_solidworks_constant("swInputDimValOnCreate")
             com_get(self._sw_app, "SetUserPreferenceToggle", enum_value,
-                    bool(original), default=False)
+                    bool(original))
+            current = bool(com_get(
+                self._sw_app, "GetUserPreferenceToggle", enum_value))
+            if current != bool(original):
+                raise RuntimeError("Preference restore readback mismatch")
         except Exception:
             logger.exception("Failed to restore session-scoped preferences")
+        else:
+            self._runtime.session_preferences.pop("swInputDimValOnCreate", None)
 
     # ========================================================================
     # Connection Methods
     # ========================================================================
 
     def _try_connect_com(self) -> bool:
-        """
-        Try multiple COM connection methods
-
-        Returns:
-            True if connection successful
-        """
+        """Attempt COM attachment without changing SOLIDWORKS document state."""
+        self._sw_app = None
+        self._connected = False
         methods = [
-            # Method 1: GetObject (running instance)
             lambda: win32com.client.GetObject(Class="SldWorks.Application"),
-            # Method 2: Dispatch (creates or gets existing)
             lambda: win32com.client.Dispatch("SldWorks.Application"),
-            # Method 3: Dynamic Dispatch
             lambda: win32com.client.dynamic.Dispatch("SldWorks.Application"),
-            # Method 4: GetActiveObject
             lambda: win32com.client.GetActiveObject("SldWorks.Application"),
         ]
-
-        for i, method in enumerate(methods):
+        for index, method in enumerate(methods, 1):
             try:
-                logger.debug(f"Trying connection method {i+1}...")
+                logger.debug("Trying connection method %s...", index)
                 pythoncom.CoInitialize()
                 app = method()
-
-                if app is not None:
-                    # Force DYNAMIC dispatch. Once the makepy module for
-                    # sldworks.tlb is cached (get_typed_module), Dispatch()
-                    # returns TYPED gen_py objects where GetTitle/FirstFeature/
-                    # RevisionNumber etc. become METHODS - which breaks all the
-                    # property-style traversal the codebase relies on. Wrapping
-                    # the raw IDispatch as dynamic restores property access for
-                    # the app and all descendant objects (doc, sketch, feature).
-                    # Typed wrappers are still obtained on demand via typed().
-                    try:
-                        app = win32com.client.dynamic.Dispatch(app._oleobj_)
-                    except Exception as e:
-                        logger.debug(f"Force-dynamic wrap failed: {e}")
-
-                    self._sw_app = app
-                    self._sw_app.Visible = True
-
-                    version = com_get(self._sw_app, "RevisionNumber",
-                                      default="unknown")
-                    logger.info(f"Connected via method {i+1}: {version}")
-                    self._connected = True
-                    return True
-
-            except Exception as e:
-                logger.debug(f"Method {i+1} failed: {e}")
-                continue
-
+                if app is None:
+                    continue
+                # Prefer dynamic COM descendants over makepy typed wrappers.
+                try:
+                    app = win32com.client.dynamic.Dispatch(app._oleobj_)
+                except Exception as exc:
+                    logger.debug("Force-dynamic wrap failed: %s", exc)
+                version = com_get(app, "RevisionNumber")
+                if version is None or not str(version).strip():
+                    raise RuntimeError("SOLIDWORKS revision unavailable")
+                # Publish only a validated object; do not change Visible.
+                self._sw_app = app
+                self._connected = True
+                logger.info("Connected via method %s: %s", index, version)
+                return True
+            except Exception as exc:
+                logger.debug("Method %s failed: %s", index, exc)
+                self._sw_app = None
+                self._connected = False
         return False
 
     def connect(self) -> Dict:
-        """
-        Connect to SolidWorks - launches if not running
+        """Attach or launch without changing freeze-bar or document state.
 
-        Returns:
-            Result dictionary with connection status
+        Feature-creating operations must still arrange their own freeze-bar
+        preflight; explicit repair remains available via fix_freeze_bar.
         """
         try:
             logger.info("=== Connecting to SolidWorks ===")
-
-            # Step 1: Try connecting to running instance
+            if self.is_connected:
+                version = com_get(self._sw_app, "RevisionNumber")
+                return self._result(
+                    True, f"Connected to SolidWorks {version}",
+                    data={"version": str(version), "launched": False,
+                          "already_connected": True})
             if self._try_connect_com():
-                version = com_get(self._sw_app, "RevisionNumber",
-                                  default="unknown")
+                version = com_get(self._sw_app, "RevisionNumber")
+                return self._result(
+                    True, f"Connected to SolidWorks {version}",
+                    data={"version": str(version), "launched": False})
 
-                freeze_info = self.ensure_features_not_frozen()
-                modal_info = detect_modal_dialog()
-
-                return self._result(True, f"Connected to SolidWorks {version}",
-                                  SwErrors.swSuccess,
-                                  {"version": str(version), "launched": False,
-                                   "freeze_bar": freeze_info,
-                                   "modal_dialog": modal_info})
-
-            # Step 2: Find SolidWorks executable
             if self._sw_exe_path is None:
-                if self._config.exe_path != "auto":
-                    self._sw_exe_path = self._config.exe_path
-                else:
-                    self._sw_exe_path = find_solidworks()
-
+                self._sw_exe_path = (self._config.exe_path
+                                     if self._config.exe_path != "auto"
+                                     else find_solidworks())
             if not self._sw_exe_path or not os.path.exists(self._sw_exe_path):
-                return self._result(False,
-                    f"SolidWorks not found. Set exe_path in config or install SolidWorks.",
+                return self._result(
+                    False, "SolidWorks not found. Set exe_path in config or install SolidWorks.",
                     SwErrors.swSolidWorksNotFound)
-
-            # Step 3: Launch SolidWorks
-            logger.info(f"Launching SolidWorks: {self._sw_exe_path}")
+            max_wait = float(self._config.startup_timeout)
+            retry_interval = float(self._config.connection_retry_interval)
+            if max_wait <= 0 or retry_interval <= 0:
+                raise ValueError("Startup timeout and retry interval must be positive")
+            logger.info("Launching SolidWorks: %s", self._sw_exe_path)
             os.startfile(self._sw_exe_path)
-
-            # Step 4: Wait for SolidWorks to start
-            logger.info("Waiting for SolidWorks startup...")
-            max_wait = self._config.startup_timeout
-            retry_interval = self._config.connection_retry_interval
-            start_time = time.time()
-
-            while time.time() - start_time < max_wait:
-                time.sleep(retry_interval)
-                elapsed = int(time.time() - start_time)
-                logger.debug(f"Connection attempt at {elapsed}s...")
-
+            start = time.monotonic()
+            while True:
+                remaining = max_wait - (time.monotonic() - start)
+                if remaining <= 0:
+                    break
+                time.sleep(min(retry_interval, remaining))
                 if self._try_connect_com():
-                    version = com_get(self._sw_app, "RevisionNumber",
-                                      default="unknown")
-
-                    logger.info(f"Connected after {elapsed}s")
-                    freeze_info = self.ensure_features_not_frozen()
-                    return self._result(True,
-                        f"Launched and connected to SolidWorks {version} (took {elapsed}s)",
-                        SwErrors.swSuccess,
-                        {"version": str(version), "launched": True,
-                         "startup_time": elapsed, "freeze_bar": freeze_info})
-
-            return self._result(False,
-                f"Timeout after {max_wait}s. Close any dialogs and try again.",
+                    elapsed = int(time.monotonic() - start)
+                    version = com_get(self._sw_app, "RevisionNumber")
+                    return self._result(
+                        True, f"Launched and connected to SolidWorks {version} (took {elapsed}s)",
+                        data={"version": str(version), "launched": True,
+                              "startup_time": elapsed})
+            return self._result(
+                False, f"Timeout after {max_wait:g}s. Close any dialogs and try again.",
                 SwErrors.swConnectionError)
-
-        except Exception as e:
-            logger.error(f"Connection error: {e}\n{traceback.format_exc()}")
-            return self._result(False, f"Connection error: {e}",
-                              SwErrors.swConnectionError)
+        except Exception as exc:
+            logger.error("Connection error: %s\\n%s", exc, traceback.format_exc())
+            self._sw_app = None
+            self._connected = False
+            return self._result(False, f"Connection error: {exc}",
+                                SwErrors.swConnectionError)
 
     def disconnect(self) -> Dict:
         """
@@ -362,6 +336,7 @@ class SolidWorksAutomation:
         Returns:
             Result dictionary
         """
+        self.restore_session_preferences()
         self._sw_app = None
         self._connected = False
         logger.info("Disconnected from SolidWorks")
@@ -415,7 +390,12 @@ class SolidWorksAutomation:
             if not result["success"]:
                 return None, result
 
-        doc = self._sw_app.ActiveDoc
+        try:
+            doc = com_get(self._sw_app, "ActiveDoc")
+        except Exception as exc:
+            return None, self._result(
+                False, f"Cannot access active document: {exc}",
+                SwErrors.swConnectionError)
         if doc is None:
             return None, self._result(False,
                 "No document open. Use create_new_part first.",
