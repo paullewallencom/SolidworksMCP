@@ -112,6 +112,8 @@ class SolidWorksMCPClient:
 
         self._queue: "asyncio.Queue[Optional[tuple]]" = asyncio.Queue()
         self._worker: Optional[asyncio.Task] = None
+        self._stopping = False
+        self._lifecycle = asyncio.Lock()
         self._ready: asyncio.Event = asyncio.Event()
         self._tools: List[Dict[str, Any]] = []
         self._error: Optional[str] = None
@@ -126,33 +128,64 @@ class SolidWorksMCPClient:
         opens and says the server would not start is more useful than one
         that refuses to open.
         """
-        if self._worker is not None:
-            return
-        self._ready = asyncio.Event()
-        self._worker = asyncio.create_task(self._run(), name="mcp-session")
-        try:
-            await asyncio.wait_for(self._ready.wait(), STARTUP_TIMEOUT)
-        except asyncio.TimeoutError:
-            self._error = (f"The MCP server did not start within "
-                           f"{int(STARTUP_TIMEOUT)} seconds")
+        async with self._lifecycle:
+            if self._worker is not None and not self._worker.done():
+                return
+            self._queue = asyncio.Queue()
+            self._ready = asyncio.Event()
+            self._tools = []
+            self._server_info = {}
+            self._error = None
+            self._stopping = False
+            self._worker = asyncio.create_task(self._run(), name="mcp-session")
+            try:
+                await asyncio.wait_for(self._ready.wait(), STARTUP_TIMEOUT)
+            except asyncio.TimeoutError:
+                await self._stop_worker()
+                self._error = (f"The MCP server did not start within "
+                               f"{int(STARTUP_TIMEOUT)} seconds")
+            except asyncio.CancelledError:
+                await self._stop_worker()
+                raise
 
     async def stop(self) -> None:
         """Close the session and wait for the child process to go."""
-        if self._worker is None:
+        async with self._lifecycle:
+            await self._stop_worker()
+
+    async def _stop_worker(self) -> None:
+        worker = self._worker
+        if worker is None:
             return
-        await self._queue.put(None)
+        self._stopping = True
+        self._drain("MCP session stopping; queued call was not dispatched")
+        self._queue.put_nowait(None)
         try:
-            await asyncio.wait_for(self._worker, timeout=15)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
-            self._worker.cancel()
+            if not self._ready.is_set():
+                worker.cancel()
+            await asyncio.wait_for(asyncio.shield(worker), timeout=15)
+        except asyncio.TimeoutError:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        except asyncio.CancelledError:
+            # A cancelled worker is normal during startup teardown, but
+            # cancellation of the caller must propagate.
+            if not worker.cancelled():
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+                raise
         finally:
             self._worker = None
             self._ready = asyncio.Event()
+            self._tools = []
+            self._server_info = {}
+            self._drain("MCP session stopped")
 
     @property
     def connected(self) -> bool:
         return (self._worker is not None and not self._worker.done()
-                and self._ready.is_set() and self._error is None)
+                and not self._stopping and self._ready.is_set()
+                and self._error is None)
 
     @property
     def error(self) -> Optional[str]:
@@ -186,8 +219,8 @@ class SolidWorksMCPClient:
                                                    "SolidworksMCP server")
         loop = asyncio.get_running_loop()
         future: "asyncio.Future[ToolOutcome]" = loop.create_future()
-        await self._queue.put((name, arguments or {}, future,
-                               timeout or self._tool_timeout))
+        self._queue.put_nowait((name, arguments or {}, future,
+                                self._tool_timeout if timeout is None else timeout))
         return await future
 
     # --- worker ----------------------------------------------------------
@@ -218,9 +251,11 @@ class SolidWorksMCPClient:
         except Exception as exc:  # noqa: BLE001 - reported, not raised
             logger.exception("MCP session ended")
             self._error = f"{type(exc).__name__}: {exc}"
+        finally:
             self._tools = []
+            self._server_info = {}
             self._ready.set()
-            self._drain(self._error)
+            self._drain(self._error or "MCP session ended")
 
     async def _serve(self, session: ClientSession) -> None:
         """Take calls off the queue until a None arrives."""
@@ -229,14 +264,20 @@ class SolidWorksMCPClient:
             if item is None:
                 return
             name, arguments, future, timeout = item
-            if future.cancelled():
+            if future.done():
                 continue
             try:
                 outcome = await self._invoke(session, name, arguments, timeout)
+            except asyncio.CancelledError:
+                if not future.done():
+                    future.set_result(ToolOutcome(
+                        name, False, text="MCP session interrupted; SOLIDWORKS "
+                        "may still be working. Verify document state before retrying."))
+                raise
             except Exception as exc:  # noqa: BLE001 - handed to the caller
                 outcome = ToolOutcome(name, False,
                                       text=f"{type(exc).__name__}: {exc}")
-            if not future.cancelled():
+            if not future.done():
                 future.set_result(outcome)
 
     async def _invoke(self, session: ClientSession, name: str,
@@ -294,5 +335,5 @@ class SolidWorksMCPClient:
             if not item:
                 continue
             name, _arguments, future, _timeout = item
-            if not future.cancelled():
+            if not future.done():
                 future.set_result(ToolOutcome(name, False, text=message))
