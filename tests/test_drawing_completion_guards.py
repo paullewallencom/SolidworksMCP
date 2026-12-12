@@ -100,3 +100,60 @@ class DrawingCompletionGuards(unittest.TestCase):
             result = self.sw.insert_drawing_view()
         self.assertFalse(result["success"])
         self.assertEqual(self.doc.calls, [])
+
+
+    def test_nonfinite_converted_placement_blocks_mutation(self):
+        self.doc.InsertNote = Mock()
+        self.doc.AddDimension2 = Mock()
+        for operation, args in [
+            (self.sw.insert_drawing_view, ()),
+            (self.sw.insert_bom_table, ()),
+            (self.sw.add_drawing_dimension, ([[1, 2]],)),
+            (self.sw.insert_drawing_note, ("hello",))]:
+            with self.subTest(operation=operation.__name__), patch.object(self.sw._units, "to_meters", side_effect=[float("inf"), 0.01]):
+                result = operation(*args, x=10, y=20)
+                self.assertFalse(result["success"])
+                self.assertIn("finite", result["message"])
+        self.doc.ClearSelection2.assert_not_called()
+        self.doc.InsertNote.assert_not_called()
+        self.doc.AddDimension2.assert_not_called()
+        self.assertEqual(self.view.bom_calls, [])
+        self.assertEqual(self.doc.calls, [])
+
+    def test_nonfinite_converted_selection_never_reaches_com(self):
+        with patch.object(self.sw._units, "to_meters", side_effect=[0.01, float("inf")]), patch("solidworks_mcp.automation.drawings.select_by_id2") as select:
+            self.assertFalse(self.sw._select_sheet_point(self.doc, [1, 2], "EDGE"))
+        select.assert_not_called()
+
+    def test_named_dimension_activates_view_before_selection(self):
+        def select(*args, **kwargs):
+            self.assertEqual(self.doc.activated_views, ["Front"])
+            return True
+        def add(*args):
+            self.count += 1
+        self.doc.AddDimension2 = add
+        with patch.object(self.sw, "_select_sheet_point", side_effect=select):
+            result = self.sw.add_drawing_dimension([[1, 2]], 10, 20, view_name="Front")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["added"], 1)
+
+    def test_named_note_activates_view_before_insertion(self):
+        def insert(text):
+            self.assertEqual(self.doc.activated_views, ["Front"])
+            return NS(GetAnnotation=lambda: NS(SetPosition=lambda *args: True), GetText=lambda: text)
+        self.doc.InsertNote = insert
+        result = self.sw.insert_drawing_note("hello", 10, 20, view_name="Front")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["view"], "Front")
+
+    def test_named_annotation_listing_excludes_other_views(self):
+        from test_v6 import FakeDrawingView
+        other = FakeDrawingView("Back")
+        other.GetAnnotations = Mock()
+        self.doc.views["Sheet1"].append(other)
+        self.view.GetAnnotations = lambda: [NS(GetName="A", GetType=6)]
+        result = self.sw.list_drawing_annotations(view_name="Front")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["data"]["total"], 1)
+        self.assertEqual([v["view"] for v in result["data"]["views"]], ["Front"])
+        other.GetAnnotations.assert_not_called()
