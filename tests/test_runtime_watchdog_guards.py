@@ -152,6 +152,21 @@ class RuntimeTests(unittest.TestCase):
             self.assertTrue(rt.default_state_dir().is_dir())
 
 
+    def test_tool_unchanged_features(self):
+        token = self.state.begin_tool("inspect",{},{"feature_count":3})
+        self.state.finish_tool(token,True,{"feature_count":3})
+        report = self.state.report()
+        self.assertEqual(report["features_created"],0)
+        self.assertEqual(report["features_deleted"],0)
+
+    def test_guard_exit_without_enter_does_not_modify_preferences(self):
+        guard = rt.DimensionInputGuard(None,self.state)
+        with patch.object(rt,"com_get") as read:
+            self.assertFalse(guard.__exit__(None,None,None))
+        read.assert_not_called()
+        self.assertIsNone(guard.restored)
+
+
 class WatchdogTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -230,3 +245,41 @@ class WatchdogTests(unittest.TestCase):
         path = self.root/"invalid"
         path.write_text("{")
         self.assertIsNone(wd._read_json(path))
+
+    def test_modal_disappears_during_detail_wait(self):
+        self.config["dialog_detail_wait_sec"] = 1
+        pending = {"modal":True,"window_details":[]}
+        with patch.object(wd.time,"monotonic",return_value=0):
+            code,_ = self.execute([pending,pending,self.clear,self.known,self.known])
+        self.assertEqual(code,3)
+        self.assertEqual(self.event()["event"]["dialog"],self.known["window_details"][0])
+
+    def test_detail_wait_skipped_when_stop_requested(self):
+        self.config["dialog_detail_wait_sec"] = 1
+        pending = {"modal":True,"window_details":[]}
+        self.config_path.write_text(json.dumps(self.config),encoding="utf-8")
+        def scan(include_controls):
+            if include_controls:
+                Path(self.config["stop_path"]).touch()
+            return pending
+        with patch.object(wd,"detect_modal_dialog",side_effect=scan) as detect,patch.object(wd.time,"monotonic",return_value=0):
+            code = wd.run(self.config_path)
+        self.assertEqual(code,3)
+        self.assertEqual(detect.call_count,2)
+
+    def test_cli_requires_config_argument(self):
+        import warnings
+        with patch.object(wd.sys,"argv",["ui_watchdog_worker"]),warnings.catch_warnings():
+            warnings.filterwarnings("ignore",category=RuntimeWarning,message=".*found in sys.modules.*")
+            with self.assertRaisesRegex(SystemExit,"Usage:"):
+                runpy.run_module(wd.__name__,run_name="__main__")
+
+    def test_cli_returns_worker_exit_code(self):
+        import warnings
+        Path(self.config["stop_path"]).touch()
+        self.config_path.write_text(json.dumps(self.config),encoding="utf-8")
+        with patch.object(wd.sys,"argv",["ui_watchdog_worker",str(self.config_path)]),warnings.catch_warnings():
+            warnings.filterwarnings("ignore",category=RuntimeWarning,message=".*found in sys.modules.*")
+            with self.assertRaises(SystemExit) as raised:
+                runpy.run_module(wd.__name__,run_name="__main__")
+        self.assertEqual(raised.exception.code,0)
