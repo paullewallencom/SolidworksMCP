@@ -101,3 +101,136 @@ class AdvancedFeatureGuardTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertTrue(result["data"]["auto_flags_aborted"])
         self.fm.FeatureExtrusion3.assert_called_once()
+
+
+class FeatureManagementGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.sw = FakeSolidAutomation()
+        self.doc = self.sw.doc
+        self.ops = af.AdvancedFeatureOperations
+
+    def test_tree_without_subfeatures(self):
+        second = NS(Name="B")
+        first = NS(Name="A",GetNextFeature=lambda:second,GetFirstSubFeature=lambda:NS(Name="child"))
+        self.assertEqual(list(self.sw._walk_features(NS(FirstFeature=first),False)),[first,second])
+
+    def test_bbox_invalid_faces(self):
+        self.assertIsNone(self.sw._feature_bbox_m(NS(GetFaces=lambda:[NS(GetBox=lambda:[1,2])])))
+
+    def test_bbox_read_exception(self):
+        with patch.object(af,"com_get",side_effect=[[object()],RuntimeError("box")]):
+            self.assertIsNone(self.sw._feature_bbox_m(object()))
+
+    def test_rename_same_name(self):
+        self.assertEqual(self.ops._rename_feature_safe(self.sw,self.doc,NS(Name="A"),"A"),("A",None))
+
+    def test_rename_collision_multiple_suffixes(self):
+        self.sw._feature_names = lambda d:["A","B","B_2"]
+        actual,warning = self.ops._rename_feature_safe(self.sw,self.doc,NS(Name="A"),"B")
+        self.assertEqual(actual,"B_3")
+        self.assertIn("already exists",warning)
+
+    def test_rename_readonly(self):
+        class Feature:
+            @property
+            def Name(self):
+                return "A"
+        self.sw._feature_names = lambda d:[]
+        actual,warning = self.ops._rename_feature_safe(self.sw,self.doc,Feature(),"B")
+        self.assertEqual(actual,"A")
+        self.assertIn("did not stick",warning)
+
+    def test_select_feature_fallback(self):
+        doc = NS(ClearSelection2=Mock(side_effect=RuntimeError("clear")))
+        feat = NS(Select2=Mock(side_effect=RuntimeError("select")))
+        with patch.object(af,"select_by_id2",side_effect=[False,False,False,True]) as select:
+            self.assertTrue(self.sw._select_feature(doc,feat,"A"))
+            self.assertEqual(select.call_args.args[-1],"REFAXIS")
+
+    def test_delete_selection_failure(self):
+        self.sw._select_feature = Mock(return_value=False)
+        self.assertFalse(self.ops._delete_feature_object(self.sw,self.doc,NS(),"A"))
+
+    def test_delete_fallback_exception(self):
+        self.sw._select_feature = Mock(return_value=True)
+        doc = NS(Extension=NS(DeleteSelection2=Mock(side_effect=RuntimeError("delete"))),EditDelete=Mock(side_effect=RuntimeError("fallback")))
+        self.assertFalse(self.ops._delete_feature_object(self.sw,doc,NS(),"A"))
+
+    def test_delete_fallback_feature_remains(self):
+        self.sw._select_feature = Mock(return_value=True)
+        self.sw._find_feature = lambda *a:NS()
+        doc = NS(Extension=NS(DeleteSelection2=lambda *a:False),EditDelete=Mock())
+        self.assertFalse(self.ops._delete_feature_object(self.sw,doc,NS(),"A"))
+
+    def test_delete_absorbed_cleanup(self):
+        orphan = NS(Name="Sketch",Select2=lambda *a:True)
+        feat = NS(GetFirstSubFeature=lambda:orphan)
+        self.sw._select_feature = Mock(return_value=True)
+        self.sw._find_feature = lambda *a:orphan
+        delete = Mock(return_value=True)
+        doc = NS(Extension=NS(DeleteSelection2=delete),ClearSelection2=Mock())
+        self.assertTrue(self.ops._delete_feature_object(self.sw,doc,feat,"A",True))
+        self.assertEqual([c.args for c in delete.call_args_list],[(2,),(0,)])
+
+    def test_delete_absorbed_cleanup_exception(self):
+        orphan = NS(Name="Sketch",Select2=Mock(side_effect=RuntimeError("orphan")))
+        self.sw._select_feature = Mock(return_value=True)
+        self.sw._find_feature = lambda *a:orphan
+        doc = NS(Extension=NS(DeleteSelection2=lambda *a:True),ClearSelection2=Mock())
+        self.assertTrue(self.ops._delete_feature_object(self.sw,doc,NS(GetFirstSubFeature=lambda:orphan),"A",True))
+
+    def test_dependents_ignore_invalid_names(self):
+        self.assertEqual(self.sw._feature_dependents(NS(GetChildren=lambda:[NS(Name=3),NS(Name="B"),NS()])),["B"])
+
+    def test_management_disconnected(self):
+        error = {"success":False}
+        self.sw.get_active_doc = lambda:(None,error)
+        for method,args in [(self.sw.delete_feature,("A",)),(self.sw.rename_feature,("A","B")),(self.sw.get_feature_status,("A",)),(self.sw.advanced_extrude,()),(self.sw.advanced_cut,())]:
+            self.assertIs(method(*args),error)
+
+    def test_management_outer_exceptions(self):
+        self.sw.get_active_doc = Mock(side_effect=RuntimeError("COM"))
+        for method,args in [(self.sw.delete_feature,("A",)),(self.sw.rename_feature,("A","B")),(self.sw.get_feature_status,("A",)),(self.sw.advanced_extrude,()),(self.sw.advanced_cut,())]:
+            self.assertFalse(method(*args)["success"])
+
+    def test_rename_does_not_stick(self):
+        self.sw._find_feature = lambda *a:NS(Name="A")
+        self.sw._rename_feature_safe = lambda *a:("A","failed")
+        self.assertFalse(self.sw.rename_feature("A","B")["success"])
+
+    def test_delete_object_failure(self):
+        self.sw._find_feature = lambda *a:NS()
+        self.sw._delete_feature_object = Mock(return_value=False)
+        self.assertFalse(self.sw.delete_feature("A")["success"])
+
+    def test_profile_active_sketch_does_not_close(self):
+        doc = NS(SketchManager=NS(ActiveSketch=NS(GetFeature=lambda:NS(Name="Sketch")),InsertSketch=Mock()))
+        name,error = self.sw._prepare_profile_selection(doc,None)
+        self.assertEqual(name,"Sketch")
+        self.assertFalse(error["success"])
+
+    def test_profile_closure_exception(self):
+        doc = NS(SketchManager=NS(ActiveSketch=object(),InsertSketch=Mock(side_effect=RuntimeError("close"))))
+        name,error = self.sw._prepare_profile_selection(doc,"Sketch")
+        self.assertFalse(error["success"])
+
+    def test_profile_clear_selection_failure(self):
+        doc = NS(SketchManager=NS(ActiveSketch=None),ClearSelection2=Mock(side_effect=RuntimeError("clear")))
+        with patch.object(af,"select_by_id2",return_value=True):
+            self.assertEqual(self.sw._prepare_profile_selection(doc,"Sketch"),("Sketch",None))
+
+    def test_invalid_reference_ray(self):
+        self.assertFalse(self.sw._select_ray_reference(self.doc,{},1,"mm")["success"])
+
+    def test_scope_body_selection_exception(self):
+        self.sw._find_body = lambda *a:NS(Select2=Mock(side_effect=RuntimeError("select")))
+        with patch.object(af,"create_select_data",return_value=object()):
+            self.assertFalse(self.sw._select_scope_bodies(self.doc,["Body"])["success"])
+
+    def test_flag_search_exhaustion(self):
+        self.sw._create_extrusion_feature = Mock(return_value={"success":False,"message":"failed","data":{"feature_bbox":{"min":[0,0,0]},"merged_bodies":["A"]}})
+        params = dict(end_condition="offset_from_surface",start_condition="offset",direction_flip=False,offset_reverse=False,flip_start_offset=False)
+        result = self.sw._create_with_flag_search(True,"Sketch",params,"mm")
+        self.assertFalse(result["success"])
+        self.assertEqual(len(result["data"]["auto_flags_attempts"]),8)
+        self.assertEqual(result["data"]["auto_flags_attempts"][0]["merged_bodies"],["A"])
