@@ -22,8 +22,8 @@ All items below remain open unless explicitly marked partial or closed. Close on
 | REL-003 | High | Concurrent reconnect | No overlapping ownership or stale results |
 | REL-004 | High | Jobs cancellation and timeout | Terminal state and mutation outcome distinguished |
 | REL-005 | High | Checkpoint retention and disk space | Never prune unresolved recovery data; test disk full and permissions |
-| NUM-001 | Medium | NumPy scalar subtraction warning | Reproduce and correct nonfinite input handling |
-| NUM-002 | Medium | NumPy determinant warning | Reproduce and correct nonfinite matrix handling |
+| NUM-001 | Medium | NumPy scalar subtraction warning (implemented: Batch 108; awaiting Windows verification) | Both-empty and one-sided missing boundaries return explicit undefined-distance sentinels; finite metrics unchanged; strict warning run passes |
+| NUM-002 | Medium | NumPy determinant warning (implemented: Batch 108; awaiting Windows verification) | Invalid calibration rejected before determinant/inverse/rasterization as appropriate; valid metric scale and inverse preserved; strict warning run passes |
 | PERF-001 | High | COM round trips | Reproducible before/after benchmarks |
 | PERF-002 | High | Checkpoint overhead | Risk-based protection benchmarked on large assemblies |
 | TEST-001 | High | Statement coverage (closed: Batch 106) | Zero uncovered statements, no artificial exclusions |
@@ -108,3 +108,22 @@ Windows verified Batch 106 at commit 3170e87fae8d0b8c30bad87eda817fad03b640a7 (e
 5. Benchmark COM round trips and checkpoint overhead, then run live integration, crash injection and large assembly stress gates.
 
 This register is a consolidation of known findings, not an exhaustive audit or release approval. Reconcile each item against current source before implementation; link evidence and keep unresolved items open.
+
+## Batch 108 — numerical warning remediation (implemented, awaiting Windows verification)
+
+Implementation commit: `3b2149063c275781a2a5c6b54950c2f9eab2161b` (NUM-001, NUM-002). The supplied Windows diagnostic promoted RuntimeWarning to errors and ran 3,449 tests in 56.522 s with exactly two errors, both in VectorizationComparisonGuards:
+
+- **NUM-001:** `test_empty_mask_metrics` reached `_mask_metrics`, which passed a one-element infinite sentinel to `np.percentile`. NumPy's interpolation subtracted infinity from infinity. If only one edge set existed, the distance transform to the absent edge also computed meaningless distances. Both-empty, one-sided empty and edge-free full-frame inputs now explicitly return positive infinity for mean, p95, Hausdorff and maximum distance; IoU, area and perimeter remain independently calculated. Finite edge-to-edge distance and percentile calculations are unchanged. Ordinary finite quality thresholds reject these missing-boundary comparisons.
+- **NUM-002:** `test_invalid_metric_scale` supplied a NaN calibration; determinant validation previously happened after inverse calculation and rasterization. Both explicit and saved calibrations now require a convertible finite numeric 3x3 matrix, positive finite determinant-derived metric scale and finite inverse before segmentation or rasterization. Singular matrices and floating-point failures (including determinant overflow) return a structured IMAGE_LOW_CONFIDENCE failure. A locally scoped NumPy error mode raises numerical faults, which are handled as failures; no warnings are filtered or globally disabled. Valid transforms retain the original determinant-derived scale and inverse formula.
+
+Thirteen new regression tests and a strengthened existing empty-mask test cover missing boundaries, ordinary silhouette areas/perimeters, nonzero interpolated offsets, failed blank comparison diagnostics, invalid explicit/saved matrices, malformed dimensions/conversions, singular metric scale and full matrix, determinant overflow, nonfinite inverse, and scaled/mirrored valid transforms. Isolated Linux smoke checks reproduced both original warnings, exercised the new numerical paths with actual NumPy/SciPy and a mock OpenCV boundary interface, and confirmed unchanged finite metrics in the sampled cases; these checks are not the real Windows regression suite or live CAD validation. Expected Windows discovery count: 3,462. Required Windows evidence: all tests pass with `-W error::RuntimeWarning` and combined 100.00% statement and branch coverage; inspect the targeted vectorization report. Keep NUM-001 and NUM-002 awaiting verification until this evidence is provided.
+
+Additional findings from the numerical audit (open, not resolved by this batch):
+
+| ID | Priority | Finding and acceptance criteria |
+|---|---|---|
+| NUM-003 | High | Comparison and vectorization quality gates accept caller-provided nonfinite thresholds; an infinite allowed deviation with relaxed overlap/support may incorrectly accept an undefined distance. Require finite nonnegative tolerance values and independently reject undefined/nonfinite metrics at every quality gate (including reverse-raster and committed-CAD checks); test absent edges, malicious/invalid thresholds and unchanged finite threshold behavior. |
+| NUM-004 | High | Calibration semantics/raster bounds: `_apply_matrix` drops the homogeneous component rather than performing projective division; general finite 3x3 matrices, severe ill-conditioning, overflow in downstream scaled area, and transformed coordinates outside representable raster pixel ranges are not fully validated. Define and enforce supported affine calibration semantics, condition/scale bounds and finite safe projection before integer conversion. Verify rotation, reflection, translation, physical units, near-singular transforms and extreme coordinates. |
+| NUM-005 | Medium | Undefined-boundary metrics use an intentional internal Infinity sentinel, also used by line metrics. `atomic_json_write` uses Python's default permissive JSON encoding, which can emit nonstandard Infinity/NaN in reports. Define a versioned portable representation (e.g. null plus explicit unavailable status) without converting undefined metrics to zero or permitting a false pass; test strict JSON parsing and MCP/worker transport interoperability. |
+
+Next remediation: complete Windows verification of NUM-001/002, then begin the critical mutation dispatch/checkpoint/job lifecycle audit (SAFE-001–006, SAFE-012–016, REL-006), prioritizing write isolation while outcomes are uncertain.
