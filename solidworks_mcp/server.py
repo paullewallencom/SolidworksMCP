@@ -375,6 +375,7 @@ from .tool_registry import (NEW_TOOLS, NEW_TOOL_NAMES, MUTATING_TOOLS,
                             FIRST_GEOMETRY_TOOLS, augment_tool_schemas,
                             dispatch_new_tool)
 from .automation.runtime import enrich_legacy_error
+from .automation.recovery_admission import RecoveryAdmission
 from .schemas import TOOL_SCHEMAS
 
 # Configure logging
@@ -417,6 +418,7 @@ logger = logging.getLogger("SolidworksMCP")
 sw_automation = SolidWorksAutomation()
 job_manager = JobManager()
 _cad_dispatch_lock = threading.Lock()
+_recovery_admission = RecoveryAdmission()
 server = Server("SolidworksMCP")
 
 
@@ -1024,11 +1026,100 @@ def _job_fence_failure(blockers):
              "Wait for the worker and watchdog to exit before retrying.")])
 
 
-def _requires_transaction_recovery(result):
-    """Recognize explicit unresolved transaction evidence, not a retry hint."""
-    error = (result.get("data") or {}).get("error") or {}
+def _direct_recovery_evidence(result):
+    """Recognize explicit unresolved evidence in one reported CAD outcome."""
+    data = result.get("data") or {}
+    if data.get("recovery_required") is True:
+        return True
+    error = data.get("error") or {}
     details = error.get("details")
-    return isinstance(details, dict) and details.get("recovery_required") is True
+    if isinstance(details, dict) and details.get("recovery_required") is True:
+        return True
+    checkpoint = data.get("checkpoint")
+    if isinstance(checkpoint, dict):
+        journal = checkpoint.get("journal")
+        if isinstance(journal, dict) and journal.get("state") in (
+                "prepared", "recovery_required"):
+            return True
+    # Even checkpoint=none can report a "successful" transaction containing
+    # continued failures. Admission cannot treat that as a verified outcome.
+    steps = data.get("steps")
+    return bool(data.get("transaction_id") and isinstance(steps, list) and
+                any(isinstance(step, dict) and step.get("success") is False
+                    for step in steps))
+
+
+def _recovery_evidence(result):
+    """Return the actual uncertain outcome, including an explicit retry."""
+    if _direct_recovery_evidence(result):
+        return result
+    retry = (result.get("data") or {}).get("retry")
+    if isinstance(retry, dict) and _direct_recovery_evidence(retry):
+        return retry
+    return None
+
+
+def _requires_transaction_recovery(result):
+    return _recovery_evidence(result) is not None
+
+
+def _admission_error(message, exc=None, original=None):
+    details = {"recovery_required": True, "inventory": _recovery_admission.inventory()}
+    if exc is not None:
+        details["storage_error"] = str(exc)
+    if original is not None:
+        details["operation_result"] = original
+    return sw_automation._error(
+        "CAD_OUTCOME_UNCERTAIN", message, stage="admission", recoverable=False,
+        details=details, recommended_actions=[
+            "Inspect get_recovery_inventory and job diagnostics; do not retry, "
+            "restore, or remove recovery evidence automatically."])
+
+
+def _complete_admission(claim, result, *, reason=None, async_submitted=False):
+    """Release only a reported terminal call with no known recovery obligation."""
+    if claim is None:
+        return result
+    try:
+        unresolved = _recovery_evidence(result)
+        data = (unresolved if unresolved is not None else result).get("data") or {}
+        error = data.get("error") or {}
+        details = error.get("details")
+        details = details if isinstance(details, dict) else {}
+        checkpoint = details.get("checkpoint", data.get("checkpoint"))
+        checkpoint = checkpoint if isinstance(checkpoint, dict) else {}
+        metadata = {}
+        for key, value in (("error_code", error.get("code")),
+                           ("transaction_id", details.get("transaction_id", data.get("transaction_id"))),
+                           ("checkpoint_path", checkpoint.get("path")),
+                           ("checkpoint_manifest", checkpoint.get("manifest")),
+                           ("job_id", data.get("job_id"))):
+            if isinstance(value, str) and value:
+                metadata[key] = value[:4096]
+        if reason or unresolved is not None:
+            _recovery_admission.preserve(claim, reason or "outcome_uncertain", **metadata)
+            result.setdefault("data", {})["recovery_required"] = True
+            if result.get("success"):
+                return _admission_error("CAD reported completion with unresolved recovery evidence",
+                                        original=result)
+            if error:
+                error["recoverable"] = False
+        elif async_submitted:
+            if "job_id" in metadata:
+                _recovery_admission.link_job(claim, data["job_id"])
+            elif error.get("code") == "BUSY":
+                # The job-manager admission race rejected this submission.
+                _recovery_admission.release(claim)
+            else:
+                _recovery_admission.preserve(claim, "async_job_identity_unavailable")
+                return _admission_error("Asynchronous job outcome cannot be tracked",
+                                        original=result)
+        else:
+            _recovery_admission.release(claim)
+    except Exception as exc:
+        return _admission_error("Could not finalize durable CAD admission evidence",
+                                exc, original=result)
+    return result
 
 
 @server.call_tool()
@@ -1037,16 +1128,26 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     token = None
     dispatch_acquired = False
     recovery_required = False
+    admission_claim = None
+    dispatch_started = False
+    async_submitted = False
+    script_dispatched = False
     try:
         logger.info(f"Tool: {name}, Args: {arguments}")
 
         # Polling must never take a COM snapshot, run UI preflight/postflight,
         # or invoke recovery while a worker may be blocked inside SOLIDWORKS.
-        if name in {"get_job_result", "list_jobs"}:
+        if name in {"get_job_result", "list_jobs", "get_recovery_inventory"}:
             started = time.monotonic()
             if name == "get_job_result":
                 result = _get_job_result(arguments.get("job_id", ""),
                                          arguments.get("timeout", 0))
+            elif name == "get_recovery_inventory":
+                inventory = _recovery_admission.inventory()
+                result = {
+                    "success": True, "message": "Durable CAD recovery inventory",
+                    "error_code": 0, "error_name": "swSuccess", "data": inventory,
+                }
             else:
                 jobs = job_manager.list()
                 result = {
@@ -1073,10 +1174,21 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             blocked = sw_automation._error(
                 "BUSY", "Another CAD tool is already executing")
             return [TextContent(type="text", text=format_result(blocked))]
+        try:
+            _recovery_admission.settle_local_job(job_manager)
+        except Exception as exc:
+            return [TextContent(type="text", text=format_result(
+                _admission_error("Cannot reconcile local async admission", exc)))]
         blockers = job_manager.blocking_jobs()
         if blockers:
             return [TextContent(type="text",
                                 text=format_result(_job_fence_failure(blockers)))]
+
+        try:
+            admission_claim = _recovery_admission.acquire(name)
+        except Exception as exc:
+            return [TextContent(type="text", text=format_result(
+                _admission_error("CAD access blocked by durable admission evidence", exc)))]
 
         mutating = _is_effectively_mutating(name, arguments)
         offline_analysis = (name == "image_to_sketch" and not mutating)
@@ -1089,6 +1201,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             name, arguments, mutating=mutating)
         if preflight is not None:
             sw_automation._runtime.finish_tool(token, False, before_snapshot)
+            preflight = _complete_admission(admission_claim, preflight)
+            admission_claim = None
             return [TextContent(type="text", text=format_result(preflight))]
 
         if name in FIRST_GEOMETRY_TOOLS and mutating:
@@ -1096,12 +1210,15 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if doc is not None and not sw_automation._get_doc_path(doc):
                 save_path = (arguments or {}).get("save_path")
                 if save_path:
+                    dispatch_started = True
                     saved = sw_automation.save_document(save_path)
                     if not saved.get("success"):
-                        sw_automation._runtime.finish_tool(
-                            token, False, sw_automation._document_snapshot())
-                        return [TextContent(type="text",
-                                            text=format_result(saved))]
+                        sw_automation._runtime.finish_tool(token, False, before_snapshot)
+                        saved.setdefault("data", {})["cad_postflight_deferred"] = True
+                        saved = _complete_admission(admission_claim, saved,
+                                                    reason="implicit_save_failed")
+                        admission_claim = None
+                        return [TextContent(type="text", text=format_result(saved))]
                 elif not (arguments or {}).get("allow_unsaved_document", False):
                     blocked = sw_automation._error(
                         "DOCUMENT_UNSAVED",
@@ -1111,9 +1228,11 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                             "Provide an absolute .SLDPRT save_path to preserve progress."])
                     sw_automation._runtime.finish_tool(
                         token, False, sw_automation._document_snapshot())
-                    return [TextContent(type="text",
-                                        text=format_result(blocked))]
+                    blocked = _complete_admission(admission_claim, blocked)
+                    admission_claim = None
+                    return [TextContent(type="text", text=format_result(blocked))]
 
+        dispatch_started = True
         # -------------------- Connection --------------------
         if name == "connect_solidworks":
             result = sw_automation.connect()
@@ -2016,6 +2135,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 result = sw_automation._result(False, "Code is required",
                                                SwErrors.swInvalidInput)
             else:
+                script_dispatched = True
                 result = _execute_python_fixed(code)
 
         elif name == "execute_python_async":
@@ -2024,6 +2144,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 result = sw_automation._result(False, "Code is required",
                                                SwErrors.swInvalidInput)
             else:
+                async_submitted = True
                 result = _execute_python_async(
                     code, arguments.get("ui_guard"), arguments.get("budget"))
 
@@ -2052,6 +2173,13 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                                            SwErrors.swUnknownError)
 
         result = enrich_legacy_error(result)
+        if script_dispatched and not result.get("success"):
+            result.setdefault("data", {})["recovery_required"] = True
+        if async_submitted:
+            # Link the worker before telemetry/budget formatting can replace
+            # the submission result or lose the returned job identity.
+            result = _complete_admission(admission_claim, result, async_submitted=True)
+            admission_claim = None
         recovery_policy = (arguments or {}).get("recovery") or {}
         error = (result.get("data") or {}).get("error") or {}
         if (name != "execute_python_async" and not result.get("success")
@@ -2070,15 +2198,19 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                                  (recovered.get("data") or {}).items()
                                  if key != "retry"}}
                 result = enrich_legacy_error(retry)
+            elif _requires_transaction_recovery(recovered):
+                result.setdefault("data", {})["recovery_required"] = True
+                result["data"]["automatic_recovery"] = {
+                    "attempted": True, "attempts": 1, "recovery": recovered}
         if result.get("success") and name in {
                 "save_document", "export_file"}:
             sw_automation._runtime.increment("files_saved")
-        if result.get("success") and name in {"save_document", "export_bundle"}:
+        recovery_required = _requires_transaction_recovery(result)
+        if not recovery_required and result.get("success") and name in {"save_document", "export_bundle"}:
             snap = sw_automation._document_snapshot()
             if snap.get("solid_body_count", 0) > 0:
                 import time as _time
                 sw_automation._runtime.last_saved_body_at = _time.time()
-        recovery_required = _requires_transaction_recovery(result)
         if name == "execute_python_async" or recovery_required:
             # A live worker or an unresolved transaction cannot safely be
             # inspected through CAD postflight. Preserve the failure evidence.
@@ -2087,10 +2219,18 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         else:
             result = sw_automation.ui_postflight(
                 name, result, mutating=mutating)
-            after_snapshot = (_offline_snapshot() if offline_analysis else
-                              sw_automation._document_snapshot())
+            postflight_error = (result.get("data") or {}).get("error") or {}
+            if _requires_transaction_recovery(result) or (
+                    mutating and postflight_error.get("stage") == "postflight"):
+                recovery_required = True
+                result.setdefault("data", {})["recovery_required"] = True
+                result["data"]["cad_postflight_deferred"] = True
+                after_snapshot = before_snapshot
+            else:
+                after_snapshot = (_offline_snapshot() if offline_analysis else
+                                  sw_automation._document_snapshot())
         elapsed = sw_automation._runtime.finish_tool(
-            token, bool(result.get("success")), after_snapshot)
+            token, bool(result.get("success")) and not recovery_required, after_snapshot)
         token = None
         after_metrics = sw_automation._runtime.report()
         budget = (arguments or {}).get("budget") or {}
@@ -2121,28 +2261,31 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     "arguments": ignored})
         result.setdefault("data", {})["server_elapsed_ms"] = round(
             elapsed * 1000, 3)
+        result = _complete_admission(admission_claim, result)
+        admission_claim = None
         logger.info(f"Result: success={result['success']}")
         return [TextContent(type="text", text=format_result(result))]
 
     except Exception as e:
         logger.error(f"Tool error: {e}\n{traceback.format_exc()}")
         if recovery_required:
-            # Even a telemetry failure must not obscure the original recovery
-            # obligation or trigger another COM read.
+            # Telemetry failure must not obscure the original recovery obligation.
             if token is not None:
                 try:
                     sw_automation._runtime.finish_tool(token, False, before_snapshot)
                 except Exception:
                     logger.exception("Could not finish deferred recovery telemetry")
             result.setdefault("data", {})["server_postprocessing_error"] = str(e)
+            result = _complete_admission(admission_claim, result)
             return [TextContent(type="text", text=format_result(result))]
         if token is not None:
-            snapshot = (before_snapshot if name == "execute_python_async" else
-                        sw_automation._document_snapshot())
-            sw_automation._runtime.finish_tool(token, False, snapshot)
+            sw_automation._runtime.finish_tool(token, False, before_snapshot)
         result = sw_automation._error(
             "COM_MEMBER_MISMATCH", f"Unhandled tool error: {e}",
             com_hresult=getattr(e, "hresult", None))
+        result = _complete_admission(admission_claim, result,
+                                     reason=("dispatch_exception" if dispatch_started else
+                                             "pre_dispatch_exception"))
         return [TextContent(type="text", text=format_result(result))]
     finally:
         if dispatch_acquired:

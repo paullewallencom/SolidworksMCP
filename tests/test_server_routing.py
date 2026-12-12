@@ -1,5 +1,6 @@
 """Characterization tests for MCP routing, using distinct argument sentinels."""
 import asyncio
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from solidworks_mcp import server
@@ -18,7 +19,7 @@ class ServerRoutingTests(unittest.TestCase):
         sw._get_doc_path.return_value = "test.SLDPRT"
         operation = getattr(sw,method)
         operation.return_value = {"success":True,"message":"routed","data":{}}
-        with patch.object(server,"sw_automation",sw):
+        with tempfile.TemporaryDirectory() as root, patch.object(server, "_recovery_admission", server.RecoveryAdmission(root)), patch.object(server,"sw_automation",sw):
             blocks = asyncio.run(server.call_tool(name,values))
         self.assertIn("[SUCCESS] routed",blocks[0].text)
         operation.assert_called_once_with(*expected[0],**expected[1])

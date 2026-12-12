@@ -1,6 +1,7 @@
 """Exercise MCP tool dispatch while replacing the live SOLIDWORKS session."""
 import asyncio
 import json
+import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -9,6 +10,12 @@ from solidworks_mcp import server
 
 class ServerDispatchTests(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.admission = server.RecoveryAdmission(directory.name)
+        admission = patch.object(server, "_recovery_admission", self.admission)
+        admission.start()
+        self.addCleanup(admission.stop)
         self.sw = Mock()
         self.runtime = self.sw._runtime
         self.runtime.report.return_value = {"rebuilds": 0, "solver_time_sec": 0, "rollbacks": 0}

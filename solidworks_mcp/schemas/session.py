@@ -54,7 +54,7 @@ TOOLS = [
                     "apartment + own SW connection). Returns a job_id; poll "
                     "with get_job_result. For long scripts that would exceed "
                     "the MCP request timeout. Submission is not CAD verification. "
-                    "Only job diagnostics are admitted while a worker/watchdog "
+                    "Only job/recovery diagnostics are admitted while a worker/watchdog "
                     "is active or its outcome is unreconciled.",
         inputSchema={
             "type": "object",
@@ -84,6 +84,14 @@ TOOLS = [
         name="list_jobs",
         description="List async jobs, statuses, actual worker/watchdog liveness "
                     "and recovery obligations without accessing SOLIDWORKS.",
+        inputSchema={"type": "object", "properties": {}, "required": []}
+    ),
+    Tool(
+        name="get_recovery_inventory",
+        description="Inspect durable CAD admission/recovery evidence without "
+                    "accessing SolidWorks, retrying, restoring, or clearing "
+                    "any outstanding recovery record. A server restart is "
+                    "not proof of recovery.",
         inputSchema={"type": "object", "properties": {}, "required": []}
     ),
 ]

@@ -124,7 +124,10 @@ class ExtraDispatchTests(unittest.TestCase):
             ("execute_python_async","_execute_python_async",{"code":"pass"},("pass",None,None)),
             ("get_job_result","_get_job_result",{"job_id":"abc","timeout":1},("abc",1)),
         ]:
-            with self.subTest(name=name), patch.object(server,helper,return_value={"success":True,"message":"ok"}) as fn:
+            result = {"success": True, "message": "ok"}
+            if name == "execute_python_async":
+                result["data"] = Job("abc", "pass").activity()
+            with self.subTest(name=name), patch.object(server,helper,return_value=result) as fn:
                 self.assertIn("[SUCCESS]",self.invoke(name,args)[0])
                 fn.assert_called_once_with(*expected)
 
