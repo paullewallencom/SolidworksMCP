@@ -47,8 +47,11 @@ class AppState:
         self.settings: Settings = load_settings()
         self.mcp: Optional[SolidWorksMCPClient] = None
         self.agent: Optional[Any] = None
+        self._reset_session_status()
+
+    def _reset_session_status(self) -> None:
         self._document: Dict[str, Any] = {}
-        self._document_at: float = 0.0
+        self._document_at: Optional[float] = None
         # Whether the MCP server is attached to a running SOLIDWORKS, which
         # is a different question from whether the MCP server is up: the
         # child process starts fine with no CAD application in sight.
@@ -85,43 +88,63 @@ class AppState:
         self.agent = self.build_agent()
 
     async def start(self) -> None:
-        self.mcp = SolidWorksMCPClient(self.settings.server_command)
-        self.agent = self.build_agent()
-        await self.mcp.start()
-        if self.mcp.connected:
-            # Attaching to the running SOLIDWORKS session up front means the
-            # first message does not spend a tool call on it, and the window
-            # can say whether there is anything to talk to.
-            outcome = await self.mcp.call_tool("connect_solidworks", {},
-                                               timeout=120)
-            # The connection tool answers with a formatted report rather
-            # than bare JSON, and only its first line belongs in a status
-            # bar; the rest is the freeze bar and dialog detail.
-            report = ((outcome.payload or {}).get("message")
-                      or outcome.text or "").strip()
-            self.solidworks = {
-                "connected": outcome.ok,
-                "message": (report.splitlines() or [""])[0][:200],
-                "version": ((outcome.payload or {}).get("data") or {}).get(
-                    "version", ""),
-            }
+        self._reset_session_status()
+        try:
+            self.mcp = SolidWorksMCPClient(self.settings.server_command)
+            self.agent = self.build_agent()
+            await self.mcp.start()
+            if self.mcp.connected:
+                # Attaching up front lets the UI report whether there is
+                # anything to talk to before the first turn.
+                outcome = await self.mcp.call_tool("connect_solidworks", {},
+                                                   timeout=120)
+                # Only the first line of the report belongs in the status bar.
+                report = ((outcome.payload or {}).get("message")
+                          or outcome.text or "").strip()
+                self.solidworks = {
+                    "connected": outcome.ok,
+                    "message": (report.splitlines() or [""])[0][:200],
+                    "version": ((outcome.payload or {}).get("data") or {}).get(
+                        "version", ""),
+                }
+        except (Exception, asyncio.CancelledError):
+            # Startup can fail after the child process has been launched.
+            # Release partial state even when the caller cancels startup.
+            try:
+                await self.stop()
+            except Exception:
+                logger.exception("Failed to clean up after startup failure")
+            raise
 
     async def stop(self) -> None:
-        if self.agent:
-            await _shutdown_agent(self.agent)
-        if self.mcp:
-            await self.mcp.stop()
+        # Detach before awaiting cleanup so new requests cannot use resources
+        # that are being shut down, and a repeated stop is harmless.
+        agent, self.agent = self.agent, None
+        mcp, self.mcp = self.mcp, None
+        self._reset_session_status()
+        try:
+            if agent is not None:
+                await _shutdown_agent(agent)
+        finally:
+            if mcp is not None:
+                await mcp.stop()
 
     async def document(self, force: bool = False) -> Dict[str, Any]:
         """The active document, cached, for the status bar."""
         now = asyncio.get_running_loop().time()
-        if not force and now - self._document_at < DOCUMENT_CACHE_SECONDS:
+        if (not force and self._document_at is not None
+                and now - self._document_at < DOCUMENT_CACHE_SECONDS):
             return self._document
-        if not self.mcp or not self.mcp.connected:
+        mcp = self.mcp
+        if not mcp or not mcp.connected:
             self._document = {}
             self._document_at = now
             return self._document
-        outcome = await self.mcp.call_tool("get_document_info", {}, timeout=30)
+        outcome = await mcp.call_tool("get_document_info", {}, timeout=30)
+        # A poll begun before reconnect must not repopulate the new session's
+        # status with an old document or mark an unrelated session connected.
+        if self.mcp is not mcp:
+            return self._document
         data = (outcome.payload or {}).get("data") or {}
         self._document = data if outcome.ok else {}
         if outcome.ok:
