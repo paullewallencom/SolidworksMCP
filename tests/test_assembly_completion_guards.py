@@ -105,3 +105,27 @@ class PatternCompletion(unittest.TestCase):
             result = self.pattern(pattern_type="circular", feature_name="Requested")
         self.assertTrue(result["success"])
         self.assertEqual(result["data"]["feature"], "Pattern1")
+
+
+    def test_pattern_document_exception_prevents_mutation(self):
+        with patch.object(self.sw, "_require_assembly", side_effect=RuntimeError("assembly lost")):
+            result = self.pattern()
+        self.assertFalse(result["success"])
+        self.assertIn("assembly lost", result["message"])
+        self.doc.ClearSelection2.assert_not_called()
+        self.doc.FeatureManager.FeatureLinearPattern5.assert_not_called()
+        self.doc.FeatureManager.FeatureCircularPattern5.assert_not_called()
+
+
+class DeletionIdentityCompletion(unittest.TestCase):
+    setUp = editing.EditingTests.setUp
+
+    def test_component_identity_lost_before_delete(self):
+        with patch.object(self.sw, "_find_component", return_value=NS(Name2=None)):
+            result = self.sw.delete_component("Wheel-1")
+        self.assertFalse(result["success"])
+        self.assertIn("identity unavailable", result["message"])
+        self.sw._mates_referencing.assert_not_called()
+        self.sw._select_components.assert_not_called()
+        self.doc.ClearSelection2.assert_not_called()
+        self.doc.Extension.DeleteSelection2.assert_not_called()
