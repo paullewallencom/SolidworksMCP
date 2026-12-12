@@ -35,6 +35,21 @@ class GeometryProbeOperations:
     # Ray probing
     # ========================================================================
 
+    def _validate_ray(self, origin, direction, radius, unit):
+        if len(origin) != 3 or len(direction) != 3:
+            raise ValueError("Ray origin and direction must have three coordinates")
+        origin_m = tuple(self._units.to_meters(c, unit) for c in origin)
+        direction = tuple(float(c) for c in direction)
+        radius_m = self._units.to_meters(radius, unit)
+        if not all(math.isfinite(c) for c in (*origin_m, *direction, radius_m)):
+            raise ValueError("Ray coordinates and radius must be finite")
+        length = math.hypot(*direction)
+        if not math.isfinite(length) or length == 0:
+            raise ValueError("Ray direction must have finite nonzero length")
+        if radius_m <= 0:
+            raise ValueError("Ray radius must be positive")
+        return origin_m, tuple(c / length for c in direction), radius_m
+
     def _probe_single_ray(self, doc, origin_m, direction, radius_m,
                           sel_type) -> Optional[Dict]:
         """
@@ -129,13 +144,13 @@ class GeometryProbeOperations:
                        "edge": SwSelectTypeCode.swSelEDGES,
                        "vertex": SwSelectTypeCode.swSelVERTICES,
                        "body": SwSelectTypeCode.swSelSOLIDBODIES}
-            sel_code = int(sel_map.get(sel_type.lower(),
-                                       SwSelectTypeCode.swSelFACES))
+            if sel_type.lower() not in sel_map:
+                return self._result(False, "Unknown ray selection type", SwErrors.swInvalidInput)
+            sel_code = int(sel_map[sel_type.lower()])
 
-            origin_m = tuple(self._units.to_meters(c, unit) for c in origin)
-            radius_m = self._units.to_meters(radius, unit)
+            origin_m, direction_unit, radius_m = self._validate_ray(origin, direction, radius, unit)
 
-            hit = self._probe_single_ray(doc, origin_m, normalize(direction),
+            hit = self._probe_single_ray(doc, origin_m, direction_unit,
                                          radius_m, sel_code)
             if hit is None:
                 return self._result(True,
@@ -171,8 +186,9 @@ class GeometryProbeOperations:
                        "edge": SwSelectTypeCode.swSelEDGES,
                        "vertex": SwSelectTypeCode.swSelVERTICES,
                        "body": SwSelectTypeCode.swSelSOLIDBODIES}
-            sel_code = int(sel_map.get(sel_type.lower(),
-                                       SwSelectTypeCode.swSelFACES))
+            if sel_type.lower() not in sel_map:
+                return self._result(False, "Unknown ray selection type", SwErrors.swInvalidInput)
+            sel_code = int(sel_map[sel_type.lower()])
             radius_m = self._units.to_meters(radius, unit)
 
             results = []
@@ -181,10 +197,9 @@ class GeometryProbeOperations:
                 try:
                     origin = ray["origin"]
                     direction = ray["direction"]
-                    origin_m = tuple(self._units.to_meters(c, unit)
-                                     for c in origin)
+                    origin_m, direction_unit, radius_m = self._validate_ray(origin, direction, radius, unit)
                     hit = self._probe_single_ray(
-                        doc, origin_m, normalize(direction),
+                        doc, origin_m, direction_unit,
                         radius_m, sel_code)
                     if hit is None:
                         results.append({"hit": False, "origin": origin,
@@ -247,15 +262,20 @@ class GeometryProbeOperations:
                        "edge": SwSelectTypeCode.swSelEDGES,
                        "vertex": SwSelectTypeCode.swSelVERTICES,
                        "body": SwSelectTypeCode.swSelSOLIDBODIES}
-            sel_code = int(sel_map.get(sel_type.lower(),
-                                       SwSelectTypeCode.swSelFACES))
+            if sel_type.lower() not in sel_map:
+                return self._result(False, "Unknown ray selection type", SwErrors.swInvalidInput)
+            sel_code = int(sel_map[sel_type.lower()])
 
             origin = list(origin) if origin else [0.0, 0.0, 0.0]
             origin[ax_idx] = float(value)
             origin_m = tuple(self._units.to_meters(c, unit) for c in origin)
             radius_m = self._units.to_meters(radius, unit)
 
-            n_rays = max(1, int(n_rays))
+            self._validate_ray(origin, u, radius, unit)
+            if not isinstance(n_rays, int) or isinstance(n_rays, bool) or n_rays < 1:
+                raise ValueError("n_rays must be a positive integer")
+            if not all(math.isfinite(a) for a in (angle_start, angle_end)):
+                raise ValueError("Section angles must be finite")
             full_circle = abs((angle_end - angle_start) - 360.0) < 1e-9
             if n_rays == 1:
                 step = 0.0
@@ -336,8 +356,7 @@ class GeometryProbeOperations:
             if err:
                 return err
 
-            origin_m = tuple(self._units.to_meters(c, unit) for c in origin)
-            radius_m = self._units.to_meters(radius, unit)
+            origin_m, direction_unit, radius_m = self._validate_ray(origin, direction, radius, unit)
 
             if not append:
                 try:
@@ -345,7 +364,7 @@ class GeometryProbeOperations:
                 except Exception:
                     pass
 
-            ok = select_by_ray(doc, origin_m, normalize(direction),
+            ok = select_by_ray(doc, origin_m, direction_unit,
                                sel_type=int(SwSelectTypeCode.swSelFACES),
                                radius_m=radius_m, append=append, mark=int(mark))
             if not ok:
