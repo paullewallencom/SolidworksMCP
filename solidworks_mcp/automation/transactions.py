@@ -154,23 +154,46 @@ class TransactionOperations:
     def _save_copy(self, doc, path: str) -> Dict[str, Any]:
         path = os.path.abspath(path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        if os.path.exists(path):
+        if os.path.lexists(path):
             return {"success": False, "path": path, "error": "Checkpoint destination already exists"}
         errors, warnings = out_i4(), out_i4()
         ok = False
         try:
-            ok = bool(doc.Extension.SaveAs(
+            status = doc.Extension.SaveAs(
                 path, 0, int(SwSaveAsOptions.swSaveAsOptions_Copy),
-                null_dispatch(), errors, warnings))
+                null_dispatch(), errors, warnings)
         except Exception:
-            try:
-                ok = bool(doc.SaveAs3(
-                    path, 0, int(SwSaveAsOptions.swSaveAsOptions_Copy)))
-            except Exception:
-                ok = False
-        exists = os.path.exists(path) and os.path.getsize(path) > 0
-        return {"success": bool(exists and (ok or exists)), "path": path,
-                "size_bytes": os.path.getsize(path) if exists else 0,
+            # A throwing COM call can still have written a partial file.
+            # Never retry over that artifact or retry a reported save error.
+            if not os.path.lexists(path) and errors.value == 0:
+                try:
+                    legacy_status = doc.SaveAs3(
+                        path, 0, int(SwSaveAsOptions.swSaveAsOptions_Copy))
+                except Exception:
+                    pass
+                else:
+                    # ModelDoc2.SaveAs3 returns an integer error status (0
+                    # means success); also accept explicit Boolean bindings.
+                    if isinstance(legacy_status, bool):
+                        ok = legacy_status
+                    elif isinstance(legacy_status, int):
+                        errors.value = legacy_status
+                        ok = legacy_status == 0
+        else:
+            # Some generated COM bindings return the success flag and out
+            # parameters in a tuple instead of updating the VARIANTs.
+            if isinstance(status, tuple) and len(status) == 3:
+                flag, returned_errors, returned_warnings = status
+                if isinstance(returned_errors, int) and isinstance(returned_warnings, int):
+                    errors.value |= returned_errors
+                    warnings.value |= returned_warnings
+                    ok = flag is True
+            else:
+                ok = status is True
+        size_bytes = os.path.getsize(path) if os.path.isfile(path) else 0
+        # File existence alone is not evidence that SolidWorks saved it.
+        return {"success": bool(ok and errors.value == 0 and size_bytes > 0),
+                "path": path, "size_bytes": size_bytes,
                 "errors": errors.value, "warnings": warnings.value}
 
     @staticmethod
