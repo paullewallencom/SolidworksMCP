@@ -337,7 +337,7 @@ def _path_length(points):
     return float(np.linalg.norm(np.diff(points, axis=0), axis=1).sum())
 
 
-def _graph_paths(skeleton, min_length_px, max_paths):
+def _graph_paths(skeleton, min_length_px, max_paths, *, max_pruning_passes=16):
     import numpy as np
 
     offsets = [(-1, -1), (-1, 0), (-1, 1), (0, -1),
@@ -369,7 +369,7 @@ def _graph_paths(skeleton, min_length_px, max_paths):
     # surviving degree-two chain merge again without touching closed details.
     pruned_spurs = 0
     pruned_spur_length = 0.0
-    for _ in range(16):
+    for _ in range(max_pruning_passes):
         adjacency = {point: neighbors(point, coordinates)
                      for point in coordinates}
         endpoints = [point for point, adjacent in adjacency.items()

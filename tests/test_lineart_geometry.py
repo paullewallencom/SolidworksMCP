@@ -226,3 +226,26 @@ class GraphTopologyRegressionTests(unittest.TestCase):
             paths, report = la._stroke_edge_paths(mask, "both", 1, 10)
         self.assertEqual(paths, [])
         self.assertEqual(report["discarded_short_paths"], 1)
+
+    def test_pruning_budget_preserves_main_chain(self):
+        s = np.zeros((20, 20), bool)
+        s[10, 2:18] = True
+        s[9, 10] = True
+        paths, report = la._graph_paths(s, 3, 10, max_pruning_passes=1)
+        self.assertEqual(report["pruned_spurs"], 1)
+        self.assertEqual(report["skeleton_pixels"], 16)
+        self.assertEqual(len(paths), 1)
+        self.assertEqual(paths[0]["length_px"], 15)
+        self.assertFalse(paths[0]["closed"])
+        self.assertEqual(paths, la._graph_paths(s, 3, 10)[0])
+
+    def test_zero_pruning_budget_retains_junction(self):
+        s = np.zeros((20, 20), bool)
+        s[10, 2:18] = True
+        s[9, 10] = True
+        paths, report = la._graph_paths(s, 3, 10, max_pruning_passes=0)
+        self.assertEqual(report["pruned_spurs"], 0)
+        self.assertEqual(report["skeleton_pixels"], 17)
+        self.assertEqual(report["discarded_short_paths"], 1)
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(sum(p["length_px"] for p in paths), 15)
